@@ -1,0 +1,6 @@
+{
+  "name": "IPO Pulse",
+  "description": "Real-time IPO Grey Market Premium (GMP) tracker and tier-based allotment profit calculator for Mainboard and SME IPOs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
