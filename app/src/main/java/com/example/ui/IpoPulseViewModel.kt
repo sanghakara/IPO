@@ -64,14 +64,18 @@ data class IpoPulseUiState(
     val calculatorInput: ProfitCalculationInput = ProfitCalculationInput(),
     val calculatorResult: ProfitCalculationResult = IpoProfitCalculator.calculate(ProfitCalculationInput())
 ) {
+    val activeUnlistedIpos: List<IpoItem>
+        get() = allIpos.filter { it.status != IpoStatus.LISTED }
+
     val filteredIpos: List<IpoItem>
         get() {
             val query = searchQuery.trim()
-            val base = allIpos.filter { ipo ->
+            val base = activeUnlistedIpos.filter { ipo ->
                 val matchesFilter = when (selectedFilter) {
                     IpoFilter.ALL -> true
                     IpoFilter.OPEN -> ipo.status == IpoStatus.OPEN
                     IpoFilter.UPCOMING -> ipo.status == IpoStatus.UPCOMING
+                    IpoFilter.PENDING_LISTING -> ipo.status == IpoStatus.CLOSED
                     IpoFilter.MAINBOARD -> ipo.board == IpoBoard.MAINBOARD
                     IpoFilter.SME -> ipo.board == IpoBoard.SME
                     IpoFilter.HIGH_GMP -> ipo.gmpPercent >= 20.0
@@ -96,8 +100,9 @@ data class IpoPulseUiState(
 
     val allResolvedStrategies: List<ResolvedIpoStrategy>
         get() {
-            val liveIds = allIpos.mapTo(hashSetOf()) { it.id }
-            val liveResolved = allIpos
+            val liveUnlisted = activeUnlistedIpos
+            val liveIds = liveUnlisted.mapTo(hashSetOf()) { it.id }
+            val liveResolved = liveUnlisted
                 .sortedWith(
                     compareByDescending<IpoItem> { it.id in savedStrategyPlans }
                         .thenBy { it.status.sortOrder }
@@ -111,7 +116,7 @@ data class IpoPulseUiState(
                 }
 
             val customStandalone = savedStrategyPlans.values
-                .filter { it.isCustomIpoEntry || it.ipoId !in liveIds }
+                .filter { it.isCustomIpoEntry }
                 .sortedByDescending { it.updatedAtMillis }
                 .map { plan -> ListingStrategyEngine.resolveCustomEntry(plan) }
 
@@ -142,19 +147,19 @@ data class IpoPulseUiState(
         get() = savedStrategyPlans.size
 
     val watchlistedIpos: List<IpoItem>
-        get() = allIpos.filter { it.id in watchlistIds }
+        get() = activeUnlistedIpos.filter { it.id in watchlistIds }
             .sortedWith(compareBy<IpoItem> { it.status.sortOrder }.thenByDescending { it.gmpPercent })
 
     val openIposCount: Int
-        get() = allIpos.count { it.status == IpoStatus.OPEN }
+        get() = activeUnlistedIpos.count { it.status == IpoStatus.OPEN }
 
     val topGmpPercent: Double?
-        get() = allIpos.maxOfOrNull { it.gmpPercent }
+        get() = activeUnlistedIpos.maxOfOrNull { it.gmpPercent }
 
     val averagePositiveGmpPercent: Double?
         get() {
-            val active = allIpos.filter { it.status == IpoStatus.OPEN || it.status == IpoStatus.UPCOMING }
-                .ifEmpty { allIpos }
+            val active = activeUnlistedIpos.filter { it.status == IpoStatus.OPEN || it.status == IpoStatus.UPCOMING }
+                .ifEmpty { activeUnlistedIpos }
             return if (active.isEmpty()) null else active.map { it.gmpPercent }.average()
         }
 }

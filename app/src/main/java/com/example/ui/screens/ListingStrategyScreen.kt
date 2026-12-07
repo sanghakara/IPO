@@ -605,6 +605,9 @@ private fun IpoListingStrategyCard(
                 }
             }
 
+            // Share Market Guru verdict strip
+            GuruCompactCallStrip(insight = strategy.guruInsight)
+
             // Strategy Rationale
             Text(
                 text = strategy.rationale,
@@ -641,6 +644,46 @@ private fun IpoListingStrategyCard(
                         )
                     }
                 }
+            }
+
+            // Expandable 3-Day Forecast & Guru Deep Dive
+            var forecastExpanded by rememberSaveable("forecast_${strategy.ipoId}") { mutableStateOf(false) }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { forecastExpanded = !forecastExpanded }
+                    .testTag("toggle_forecast_${strategy.ipoId}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Guru Analysis & 3-Day Stock Prediction",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Icon(
+                        imageVector = if (forecastExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (forecastExpanded) "Collapse forecast" else "Expand forecast",
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = forecastExpanded) {
+                MarketGuruAdvisoryPanel(
+                    insight = strategy.guruInsight,
+                    issuePrice = strategy.plan.entryPrice
+                )
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

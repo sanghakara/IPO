@@ -121,7 +121,7 @@ fun ProfitCalculatorScreen(
             item(key = "calc_header") {
                 CalculatorHeaderBar(
                     input = input,
-                    liveCount = uiState.allIpos.size,
+                    liveCount = uiState.activeUnlistedIpos.size,
                     onPickLiveClick = { showIpoPicker = true },
                     onCustomClick = onSwitchCustom
                 )
@@ -195,7 +195,7 @@ fun ProfitCalculatorScreen(
 
     if (showIpoPicker) {
         LiveIpoPickerSheet(
-            ipos = uiState.allIpos,
+            ipos = uiState.activeUnlistedIpos,
             selectedId = input.selectedIpoId,
             onDismiss = { showIpoPicker = false },
             onSelect = { ipo ->

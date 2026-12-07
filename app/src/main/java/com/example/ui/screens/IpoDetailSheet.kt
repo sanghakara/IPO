@@ -178,6 +178,15 @@ fun IpoDetailSheet(
                 }
             }
 
+            // Share Market Guru Verdict & 3-Day Post-Listing Forecast
+            val guruInsight = remember(ipo) {
+                com.example.domain.MarketGuruAdvisor.analyze(ipo)
+            }
+            MarketGuruAdvisoryPanel(
+                insight = guruInsight,
+                issuePrice = if (ipo.priceMax > 0.0) ipo.priceMax else 100.0
+            )
+
             // Timeline milestones
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(

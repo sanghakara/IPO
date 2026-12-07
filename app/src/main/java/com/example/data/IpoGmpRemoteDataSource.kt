@@ -28,6 +28,11 @@ class IpoGmpRemoteDataSource(
     private val whitespaceRegex = Regex("\\s+")
     private val numberRegex = Regex("-?\\d+(?:,\\d+)*(?:\\.\\d+)?")
 
+    private val monthMap = mapOf(
+        "jan" to 1, "feb" to 2, "mar" to 3, "apr" to 4, "may" to 5, "jun" to 6,
+        "jul" to 7, "aug" to 8, "sep" to 9, "sept" to 9, "oct" to 10, "nov" to 11, "dec" to 12
+    )
+
     suspend fun fetchLiveIpoGmp(): Result<IpoFeedSnapshot> = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>()
 
@@ -88,43 +93,70 @@ class IpoGmpRemoteDataSource(
         )
     }
 
-    internal fun parseInvestorGainRows(table: JSONArray): List<IpoItem> {
+    internal fun parseInvestorGainRows(
+        table: JSONArray,
+        todayDayCode: Int = currentLocalDayCode()
+    ): List<IpoItem> {
         val result = mutableListOf<IpoItem>()
         for (i in 0 until table.length()) {
             val row = table.optJSONObject(i) ?: continue
 
-            val rawName = firstNonBlank(
+            val rawNameField = firstNonBlank(
                 row.optString("~ipo_name"),
                 row.optString("Name"),
                 row.optString("IPO")
             )
-            val cleanName = stripHtml(rawName)
+            val fullNameHtml = stripHtml(row.optString("Name"))
+            val estListingRaw = firstNonBlank(row.optString("Est Listing"), row.optString("~Est_Listing"))
+            val cleanName = stripHtml(rawNameField)
+                .replace(Regex("\\s*(L@.*|Open|Close|Closed|Upcoming|Listed).*$", RegexOption.IGNORE_CASE), "")
                 .replace(Regex("\\s*(IPO|SME)\\s*$", RegexOption.IGNORE_CASE), "")
                 .trim()
-                .ifBlank { stripHtml(rawName) }
+                .ifBlank { stripHtml(rawNameField) }
             if (cleanName.isBlank()) continue
 
             val rawCategory = firstNonBlank(
                 row.optString("~IPO_Category"),
                 row.optString("Category"),
-                rawName
+                rawNameField
             )
             val board = if (
                 rawCategory.contains("SME", ignoreCase = true) ||
-                rawName.contains("SME", ignoreCase = true)
+                rawNameField.contains("SME", ignoreCase = true)
             ) IpoBoard.SME else IpoBoard.MAINBOARD
 
-            val rawStatusText = firstNonBlank(
-                row.optString("Name"),
-                row.optString("Status"),
-                row.optString("~status")
+            val openDateDisplay = stripHtml(row.optString("Open")).ifBlank { null }
+            val closeDateDisplay = stripHtml(row.optString("Close")).ifBlank { null }
+            val allotmentDateDisplay = stripHtml(
+                firstNonBlank(row.optString("BoA Dt"), row.optString("~Srt_BoA_Dt"))
+            ).ifBlank { null }
+            val listingDateDisplay = stripHtml(row.optString("Listing")).ifBlank { null }
+
+            val openDateForCheck = firstNonBlank(row.optString("~Srt_Open"), openDateDisplay)
+            val closeDateForCheck = firstNonBlank(row.optString("~Srt_Close"), closeDateDisplay)
+            val listingDateForCheck = firstNonBlank(
+                row.optString("~str_listing"),
+                row.optString("~Srt_Listing"),
+                listingDateDisplay
             )
+
+            val combinedStatusSignal = listOf(
+                fullNameHtml,
+                stripHtml(row.optString("Status")),
+                stripHtml(row.optString("~status")),
+                stripHtml(estListingRaw)
+            ).joinToString(" ")
+
             val status = inferStatus(
-                rawStatus = rawStatusText,
-                openDate = stripHtml(row.optString("Open")),
-                closeDate = stripHtml(row.optString("Close")),
-                listingDate = stripHtml(row.optString("Listing"))
+                rawStatus = combinedStatusSignal,
+                openDate = openDateForCheck,
+                closeDate = closeDateForCheck,
+                listingDate = listingDateForCheck,
+                todayDayCode = todayDayCode
             )
+
+            // Exclude already-listed / old IPOs so only unlisted IPOs appear
+            if (status == IpoStatus.LISTED) continue
 
             val priceText = firstNonBlank(row.optString("Price"), row.optString("~Price"))
             val (priceMin, priceMax) = parsePriceBand(priceText)
@@ -132,11 +164,7 @@ class IpoGmpRemoteDataSource(
             val gmpText = firstNonBlank(row.optString("GMP"), row.optString("~GMP"))
             val gmpValue = parseFirstSignedNumber(gmpText) ?: 0.0
 
-            val estListingText = firstNonBlank(
-                row.optString("Est Listing"),
-                row.optString("~Est_Listing")
-            )
-            val parsedEstListing = parseFirstPositiveNumber(estListingText)
+            val parsedEstListing = parseFirstPositiveNumber(estListingRaw)
             val estimatedListingPrice = when {
                 priceMax > 0.0 -> (priceMax + gmpValue).coerceAtLeast(0.0)
                 parsedEstListing != null -> parsedEstListing
@@ -144,7 +172,7 @@ class IpoGmpRemoteDataSource(
             }
 
             val parsedPctFromEst = Regex("\\((-?\\d+(?:\\.\\d+)?)%\\)")
-                .find(stripHtml(estListingText))
+                .find(stripHtml(estListingRaw))
                 ?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             val gmpPercent = when {
                 priceMax > 0.0 -> (gmpValue / priceMax) * 100.0
@@ -163,12 +191,6 @@ class IpoGmpRemoteDataSource(
             val ratingScore = parseRatingScore(ratingRaw, gmpPercent)
 
             val issueSize = stripHtml(row.optString("IPO Size")).ifBlank { null }
-            val openDate = stripHtml(row.optString("Open")).ifBlank { null }
-            val closeDate = stripHtml(row.optString("Close")).ifBlank { null }
-            val allotmentDate = stripHtml(
-                firstNonBlank(row.optString("BoA Dt"), row.optString("~Srt_BoA_Dt"))
-            ).ifBlank { null }
-            val listingDate = stripHtml(row.optString("Listing")).ifBlank { null }
             val updated = stripHtml(
                 firstNonBlank(row.optString("GMP Updated"), row.optString("~GMP_Date"))
             ).ifBlank { null }
@@ -193,10 +215,10 @@ class IpoGmpRemoteDataSource(
                     estimatedListingPrice = estimatedListingPrice,
                     subscriptionTotal = subscription,
                     issueSizeLabel = issueSize,
-                    openDate = openDate,
-                    closeDate = closeDate,
-                    allotmentDate = allotmentDate,
-                    listingDate = listingDate,
+                    openDate = openDateDisplay,
+                    closeDate = closeDateDisplay,
+                    allotmentDate = allotmentDateDisplay,
+                    listingDate = listingDateDisplay,
                     gmpRangeLabel = null,
                     confidenceLabel = null,
                     ratingScore = ratingScore,
@@ -218,7 +240,6 @@ class IpoGmpRemoteDataSource(
             ?: root.optJSONArray("data")
             ?: throw IOException("Missing ipos array in GMPToday feed")
 
-        val totalTracked = root.optInt("n_ipos_tracked", iposArray.length())
         val updatedAt = root.optString("updated_at")
             .ifBlank { root.optString("generated_at") }
             .ifBlank { null }
@@ -229,11 +250,15 @@ class IpoGmpRemoteDataSource(
             fetchedAtMillis = System.currentTimeMillis(),
             sourceName = "GMPToday Live",
             isFromCache = false,
-            totalTrackedCount = totalTracked
+            totalTrackedCount = items.size
         )
     }
 
-    internal fun parseGmpTodayArray(iposArray: JSONArray, defaultUpdatedAt: String?): List<IpoItem> {
+    internal fun parseGmpTodayArray(
+        iposArray: JSONArray,
+        defaultUpdatedAt: String?,
+        todayDayCode: Int = currentLocalDayCode()
+    ): List<IpoItem> {
         val items = mutableListOf<IpoItem>()
         for (i in 0 until iposArray.length()) {
             val obj = iposArray.optJSONObject(i) ?: continue
@@ -248,7 +273,16 @@ class IpoGmpRemoteDataSource(
             val closeDate = obj.optString("close_date").ifBlank { null }
             val listingDate = obj.optString("listing_date").ifBlank { null }
             val allotmentDate = obj.optString("allotment_date").ifBlank { null }
-            val status = inferStatus(statusStr, openDate, closeDate, listingDate)
+            val status = inferStatus(
+                rawStatus = statusStr,
+                openDate = openDate,
+                closeDate = closeDate,
+                listingDate = listingDate,
+                todayDayCode = todayDayCode
+            )
+
+            // Skip already-listed / historical IPOs
+            if (status == IpoStatus.LISTED) continue
 
             val priceBand = obj.optString("price_band")
             val (parsedMin, parsedMax) = parsePriceBand(priceBand)
@@ -349,7 +383,10 @@ class IpoGmpRemoteDataSource(
         )
     }
 
-    internal fun parseHtmlTableRows(html: String): List<IpoItem> {
+    internal fun parseHtmlTableRows(
+        html: String,
+        todayDayCode: Int = currentLocalDayCode()
+    ): List<IpoItem> {
         val rowRegex = Regex("<tr[^>]*>(.*?)</tr>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         val cellRegex = Regex("<t[dh][^>]*>(.*?)</t[dh]>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
@@ -361,12 +398,25 @@ class IpoGmpRemoteDataSource(
             if (cells.size < 4) continue
 
             val name = cells[0].trim()
-            if (name.isBlank() || name.contains("IPO", ignoreCase = true) && cells[1].contains("Price", ignoreCase = true)) {
+            if (name.isBlank() || (name.contains("IPO", ignoreCase = true) && cells[1].contains("Price", ignoreCase = true))) {
                 continue
             }
             if (name.equals("Stock", ignoreCase = true) || name.equals("Company", ignoreCase = true)) continue
+            if (cells.any { it.contains("listed", ignoreCase = true) || it.contains("L@", ignoreCase = true) }) {
+                continue
+            }
 
-            // Typical IPOWatch columns: [IPO Name, Date, Type, Price, GMP, Gain %] or [IPO, Price, GMP, Kostak, Subject, Date]
+            val dateCell = cells.getOrNull(1)?.takeIf { it.any(Char::isLetter) }
+            val (openStr, closeStr) = splitDateRange(dateCell)
+            val status = inferStatus(
+                rawStatus = cells.joinToString(" "),
+                openDate = openStr,
+                closeDate = closeStr,
+                listingDate = null,
+                todayDayCode = todayDayCode
+            )
+            if (status == IpoStatus.LISTED) continue
+
             val priceCandidate = cells.drop(1).firstOrNull { it.contains("₹") || Regex("^\\d{2,5}").containsMatchIn(it) }
             val gmpCandidate = cells.drop(1).firstOrNull {
                 it != priceCandidate && (it.contains("₹") || it.contains("-") || Regex("^-?\\d+").containsMatchIn(it))
@@ -384,7 +434,7 @@ class IpoGmpRemoteDataSource(
                     id = name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_"),
                     name = name,
                     board = board,
-                    status = IpoStatus.OPEN,
+                    status = status,
                     priceMin = null,
                     priceMax = priceMax,
                     lotSize = lotSize,
@@ -393,8 +443,8 @@ class IpoGmpRemoteDataSource(
                     estimatedListingPrice = (priceMax + gmpVal).coerceAtLeast(0.0),
                     subscriptionTotal = null,
                     issueSizeLabel = null,
-                    openDate = cells.getOrNull(1)?.takeIf { it.any(Char::isLetter) },
-                    closeDate = null,
+                    openDate = openStr ?: dateCell,
+                    closeDate = closeStr,
                     allotmentDate = null,
                     listingDate = null,
                     gmpRangeLabel = null,
@@ -466,21 +516,154 @@ class IpoGmpRemoteDataSource(
         return numberRegex.find(cleaned)?.value?.replace(",", "")?.toDoubleOrNull()?.takeIf { it > 0.0 }
     }
 
-    private fun inferStatus(
+    internal fun inferStatus(
         rawStatus: String,
         openDate: String?,
         closeDate: String?,
-        listingDate: String?
+        listingDate: String?,
+        todayDayCode: Int = currentLocalDayCode()
     ): IpoStatus {
         val text = rawStatus.lowercase(Locale.US)
+        val refYear = todayDayCode / 10_000
+        val refMonth = (todayDayCode % 10_000) / 100
+
+        // Explicit listed markers take highest priority (e.g. InvestorGain "L@145.50", "Listed")
+        if (
+            Regex("\\bl@\\s*\\d").containsMatchIn(text) ||
+            Regex("\\blisted\\b").containsMatchIn(text) ||
+            text.contains("listing gain")
+        ) {
+            return IpoStatus.LISTED
+        }
+
+        val listCode = parseDateToDayCode(listingDate, refYear, refMonth)
+        if (listCode != null && listCode < todayDayCode) {
+            return IpoStatus.LISTED
+        }
+
+        val openCode = parseDateToDayCode(openDate, refYear, refMonth)
+        val closeCode = parseDateToDayCode(closeDate, refYear, refMonth)
+
+        if (openCode != null && closeCode != null) {
+            if (todayDayCode < openCode) return IpoStatus.UPCOMING
+            if (todayDayCode in openCode..closeCode) return IpoStatus.OPEN
+            // Today is after close date:
+            if (listCode != null && listCode >= todayDayCode) {
+                return IpoStatus.CLOSED // Allotment / Pending Listing
+            }
+            // If listing date is missing and close date was more than ~10 days ago, treat as already listed/old
+            if (listCode == null && daysBetween(closeCode, todayDayCode) > 10) {
+                return IpoStatus.LISTED
+            }
+            return IpoStatus.CLOSED
+        }
+
+        if (closeCode != null && todayDayCode > closeCode) {
+            if (listCode == null && daysBetween(closeCode, todayDayCode) > 10) {
+                return IpoStatus.LISTED
+            }
+            return IpoStatus.CLOSED
+        }
+
+        if (openCode != null && todayDayCode < openCode) {
+            return IpoStatus.UPCOMING
+        }
+
         return when {
             text.contains("open") && !text.contains("not open") -> IpoStatus.OPEN
             text.contains("upcoming") || text.contains("announced") -> IpoStatus.UPCOMING
-            text.contains("listed") || text.contains("l@") -> IpoStatus.LISTED
             text.contains("close") || text.contains("allot") -> IpoStatus.CLOSED
             !openDate.isNullOrBlank() && listingDate.isNullOrBlank() -> IpoStatus.UPCOMING
             else -> IpoStatus.CLOSED
         }
+    }
+
+    /**
+     * Parses common Indian IPO date strings into a comparable YYYYMMDD integer:
+     * - "2026-12-08" / "2026/12/08"
+     * - "08-Dec-2026" / "8 Dec 2026" / "08-Dec" / "8 Dec"
+     * - "Dec 8, 2026" / "Dec 8"
+     */
+    internal fun parseDateToDayCode(raw: String?, refYear: Int, refMonth: Int): Int? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = stripHtml(raw).trim()
+        if (cleaned.equals("TBA", ignoreCase = true) || cleaned == "--" || cleaned == "-") return null
+
+        // ISO: YYYY-MM-DD
+        Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})").find(cleaned)?.let { m ->
+            val y = m.groupValues[1].toIntOrNull() ?: return null
+            val mo = m.groupValues[2].toIntOrNull() ?: return null
+            val d = m.groupValues[3].toIntOrNull() ?: return null
+            if (mo in 1..12 && d in 1..31) return y * 10_000 + mo * 100 + d
+        }
+
+        // DD-Mon-YYYY or DD Mon YYYY or DD-Mon
+        Regex("(\\d{1,2})[\\s-]+([A-Za-z]{3,4})(?:[\\s,-]+(\\d{2,4}))?").find(cleaned)?.let { m ->
+            val d = m.groupValues[1].toIntOrNull() ?: return null
+            val mo = monthMap[m.groupValues[2].lowercase(Locale.US)] ?: return null
+            val explicitYear = m.groupValues[3].toIntOrNull()?.let { if (it < 100) 2000 + it else it }
+            val y = explicitYear ?: inferYearForMonth(mo, refYear, refMonth)
+            if (d in 1..31) return y * 10_000 + mo * 100 + d
+        }
+
+        // Mon DD, YYYY or Mon DD
+        Regex("([A-Za-z]{3,4})[\\s-]+(\\d{1,2})(?:[\\s,]+(\\d{2,4}))?").find(cleaned)?.let { m ->
+            val mo = monthMap[m.groupValues[1].lowercase(Locale.US)] ?: return null
+            val d = m.groupValues[2].toIntOrNull() ?: return null
+            val explicitYear = m.groupValues[3].toIntOrNull()?.let { if (it < 100) 2000 + it else it }
+            val y = explicitYear ?: inferYearForMonth(mo, refYear, refMonth)
+            if (d in 1..31) return y * 10_000 + mo * 100 + d
+        }
+
+        return null
+    }
+
+    private fun inferYearForMonth(targetMonth: Int, refYear: Int, refMonth: Int): Int {
+        // Handle year boundary cleanly (e.g. in Dec, Jan is next year; in Jan, Nov/Dec is previous year)
+        return when {
+            refMonth >= 11 && targetMonth <= 2 -> refYear + 1
+            refMonth <= 2 && targetMonth >= 11 -> refYear - 1
+            else -> refYear
+        }
+    }
+
+    private fun daysBetween(earlierCode: Int, laterCode: Int): Int {
+        fun toEpochDay(code: Int): Long {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.YEAR, code / 10_000)
+                set(Calendar.MONTH, ((code % 10_000) / 100) - 1)
+                set(Calendar.DAY_OF_MONTH, code % 100)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            return cal.timeInMillis / 86_400_000L
+        }
+        return (toEpochDay(laterCode) - toEpochDay(earlierCode)).toInt()
+    }
+
+    private fun splitDateRange(raw: String?): Pair<String?, String?> {
+        if (raw.isNullOrBlank()) return null to null
+        // Handle e.g. "8-10 Dec" or "8 Dec - 10 Dec"
+        val sameMonth = Regex("(\\d{1,2})\\s*[-–to]+\\s*(\\d{1,2})\\s+([A-Za-z]{3,4})(?:\\s+(\\d{4}))?", RegexOption.IGNORE_CASE)
+            .find(raw)
+        if (sameMonth != null) {
+            val d1 = sameMonth.groupValues[1]
+            val d2 = sameMonth.groupValues[2]
+            val mon = sameMonth.groupValues[3]
+            val yr = sameMonth.groupValues[4].takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
+            return "$d1 $mon$yr" to "$d2 $mon$yr"
+        }
+        val parts = raw.split(Regex("\\s*(?:–|to|-)\\s*"), limit = 2)
+        return if (parts.size == 2) parts[0].trim() to parts[1].trim() else raw to null
+    }
+
+    private fun currentLocalDayCode(): Int {
+        val cal = Calendar.getInstance()
+        return cal.get(Calendar.YEAR) * 10_000 +
+            (cal.get(Calendar.MONTH) + 1) * 100 +
+            cal.get(Calendar.DAY_OF_MONTH)
     }
 
     private fun parseRatingScore(raw: String, gmpPercent: Double): Int {

@@ -66,7 +66,7 @@ jobs:
           fi
 
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --tests "com.example.IpoProfitCalculatorTest" --tests "com.example.ListingStrategyEngineTest"
+        run: gradle :app:testDebugUnitTest --tests "com.example.IpoProfitCalculatorTest" --tests "com.example.ListingStrategyEngineTest" --tests "com.example.MarketGuruAndFilteringTest"
 
       - name: Build installable Debug APK
         run: gradle :app:assembleDebug

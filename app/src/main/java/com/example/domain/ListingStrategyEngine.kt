@@ -200,6 +200,14 @@ object ListingStrategyEngine {
             sharesToTrail = sharesToTrail
         )
 
+        val guruInsight = MarketGuruAdvisor.analyze(
+            ipoName = ipoName,
+            board = board,
+            issuePrice = safeEntry,
+            liveGmp = liveGmp,
+            subscriptionTotal = subscriptionTotal
+        )
+
         return ResolvedIpoStrategy(
             ipoId = ipoId,
             ipoName = ipoName,
@@ -224,7 +232,8 @@ object ListingStrategyEngine {
             target2GainPercent = t2Pct,
             stopLossVsEntryPercent = slPct,
             riskRewardRatio = rr,
-            executionSteps = steps
+            executionSteps = steps,
+            guruInsight = guruInsight
         )
     }
 

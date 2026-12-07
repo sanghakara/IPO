@@ -84,7 +84,8 @@ data class ResolvedIpoStrategy(
     val target2GainPercent: Double,
     val stopLossVsEntryPercent: Double,
     val riskRewardRatio: Double?,
-    val executionSteps: List<StrategyStep>
+    val executionSteps: List<StrategyStep>,
+    val guruInsight: MarketGuruInsight
 )
 
 enum class StrategyFilter(val label: String) {

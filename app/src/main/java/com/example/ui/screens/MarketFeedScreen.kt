@@ -754,6 +754,12 @@ fun IpoGmpCard(
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
 
+            // Share Market Guru compact verdict + Day 3 target strip
+            val guruInsight = remember(ipo.id, ipo.gmp, ipo.priceMax, ipo.subscriptionTotal) {
+                com.example.domain.MarketGuruAdvisor.analyze(ipo)
+            }
+            GuruCompactCallStrip(insight = guruInsight)
+
             // Compact financial spec row
             Row(
                 modifier = Modifier.fillMaxWidth(),
