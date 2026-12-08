@@ -1,20 +1,21 @@
 <resources>
     <string name="app_name">IPO Pulse</string>
     <string name="nav_live_gmp">GMP</string>
-    <string name="nav_intraday">Intraday</string>
+    <string name="nav_intraday">Stocks</string>
     <string name="nav_strategy">Strategy</string>
     <string name="nav_calculator">Calc</string>
     <string name="nav_watchlist">Saved</string>
     <string name="search_ipos_placeholder">Search company, board, or status…</string>
-    <string name="search_intraday_placeholder">Search NSE stock or sector…</string>
+    <string name="search_intraday_placeholder">Filter intraday stock or sector…</string>
+    <string name="search_any_stock_placeholder">Analyze any stock (e.g. RELIANCE, TCS, ITC, NVDA)…</string>
     <string name="refresh_live_data">Refresh live GMP</string>
-    <string name="refresh_intraday_data">Refresh live intraday signals and news</string>
+    <string name="refresh_intraday_data">Refresh live 1-2Y and intraday stock signals</string>
     <string name="clear_search">Clear search</string>
     <string name="bookmark_ipo">Toggle watchlist</string>
     <string name="calculate_profit">Calculate Profit</string>
     <string name="retry">Retry</string>
     <string name="open_custom_calculator">Use Custom Calculator</string>
     <string name="disclaimer_gmp">Grey Market Premium (GMP) is an unofficial market indicator based on live third-party feeds and is not SEBI-regulated financial advice.</string>
-    <string name="disclaimer_intraday">Intraday Buy/Sell signals, targets, and stop-loss levels are algorithmic technical estimates computed from live 5-min price action (VWAP, EMA, RSI, ATR) for educational analysis only — not SEBI-registered investment advice.</string>
+    <string name="disclaimer_intraday">Penny Boom (5-15D / 1-3M), Under-₹50 breakout picks, 1-2 Year Long-Term ratings, and Intraday Buy/Sell levels are quantitative technical estimates from live market history (EMA 5/13, 3-day volume blast, 50/200 DMA, VCP base squeeze, Supertrend, VWAP, MACD, RSI, ATR) for educational analysis only. Penny and sub-₹50 stocks carry severe volatility, upper/lower circuit, and liquidity risk — this is not guaranteed returns or SEBI-registered financial advice.</string>
     <string name="market_banner_desc">Live IPO GMP market banner</string>
 </resources>

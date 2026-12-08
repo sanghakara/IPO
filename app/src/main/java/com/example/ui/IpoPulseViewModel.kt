@@ -6,7 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.IpoRepository
 import com.example.domain.IpoProfitCalculator
 import com.example.domain.ListingStrategyEngine
+import com.example.model.BreakoutStage
 import com.example.model.CustomIpoStrategyPlan
+import com.example.model.DeepDiveHorizonTab
+import com.example.model.DualHorizonStockReport
 import com.example.model.HotStockFilter
 import com.example.model.IntradayAssetAnalysis
 import com.example.model.IntradaySubTab
@@ -16,14 +19,24 @@ import com.example.model.IpoItem
 import com.example.model.IpoSortOption
 import com.example.model.IpoStatus
 import com.example.model.ListingStance
+import com.example.model.LongTermFilter
+import com.example.model.LongTermStockAnalysis
+import com.example.model.LongTermVerdict
 import com.example.model.MarketNewsItem
 import com.example.model.NewsFilter
 import com.example.model.NewsSentiment
+import com.example.model.PennyBoomSignal
+import com.example.model.PennyStockFilter
+import com.example.model.PennyStockOpportunity
 import com.example.model.ProfitCalculationInput
 import com.example.model.ProfitCalculationResult
 import com.example.model.ResolvedIpoStrategy
+import com.example.model.StockSearchResult
 import com.example.model.StrategyFilter
 import com.example.model.SubscriptionTier
+import com.example.model.Under50Filter
+import com.example.model.Under50StockOpportunity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +64,43 @@ sealed interface IntradayLoadState {
     data class Error(val message: String) : IntradayLoadState
 }
 
+sealed interface LongTermLoadState {
+    data object Loading : LongTermLoadState
+    data class Ready(
+        val fetchedAtMillis: Long,
+        val warningBanner: String? = null
+    ) : LongTermLoadState
+
+    data class Error(val message: String) : LongTermLoadState
+}
+
+sealed interface Under50LoadState {
+    data object Loading : Under50LoadState
+    data class Ready(
+        val fetchedAtMillis: Long,
+        val warningBanner: String? = null
+    ) : Under50LoadState
+
+    data class Error(val message: String) : Under50LoadState
+}
+
+sealed interface PennyLoadState {
+    data object Loading : PennyLoadState
+    data class Ready(
+        val fetchedAtMillis: Long,
+        val warningBanner: String? = null
+    ) : PennyLoadState
+
+    data class Error(val message: String) : PennyLoadState
+}
+
+sealed interface StockDeepDiveState {
+    data object Hidden : StockDeepDiveState
+    data class Loading(val displayLabel: String) : StockDeepDiveState
+    data class Ready(val report: DualHorizonStockReport) : StockDeepDiveState
+    data class Error(val displayLabel: String, val message: String) : StockDeepDiveState
+}
+
 sealed interface FeedLoadState {
     data object Loading : FeedLoadState
     data class Ready(
@@ -65,7 +115,7 @@ sealed interface FeedLoadState {
 }
 
 data class IpoPulseUiState(
-    val currentDestination: AppDestination = AppDestination.LIVE_FEED,
+    val currentDestination: AppDestination = AppDestination.INTRADAY,
     val feedState: FeedLoadState = FeedLoadState.Loading,
     val isRefreshing: Boolean = false,
     val allIpos: List<IpoItem> = emptyList(),
@@ -87,10 +137,30 @@ data class IpoPulseUiState(
     val intradayIndices: List<IntradayAssetAnalysis> = emptyList(),
     val hotIntradayStocks: List<IntradayAssetAnalysis> = emptyList(),
     val intradayNews: List<MarketNewsItem> = emptyList(),
-    val selectedIntradaySubTab: IntradaySubTab = IntradaySubTab.NIFTY_INDEX,
+    val selectedIntradaySubTab: IntradaySubTab = IntradaySubTab.PENNY_BOOM,
     val selectedHotStockFilter: HotStockFilter = HotStockFilter.ALL,
     val selectedNewsFilter: NewsFilter = NewsFilter.ALL,
-    val intradaySearchQuery: String = ""
+    val intradaySearchQuery: String = "",
+    // Long-Term 1-2Y Stock Analyzer & Any-Stock Live Search state
+    val longTermState: LongTermLoadState = LongTermLoadState.Loading,
+    val isRefreshingLongTerm: Boolean = false,
+    val longTermStocks: List<LongTermStockAnalysis> = emptyList(),
+    val selectedLongTermFilter: LongTermFilter = LongTermFilter.ALL,
+    // Under-₹50 (3-4M Boom + Long-Term Hold) Scanner state
+    val under50State: Under50LoadState = Under50LoadState.Loading,
+    val isRefreshingUnder50: Boolean = false,
+    val under50Stocks: List<Under50StockOpportunity> = emptyList(),
+    val selectedUnder50Filter: Under50Filter = Under50Filter.STRICT_UNDER_50,
+    // Penny Stock (5-15D Spike + 1-3M Boom) Scanner state
+    val pennyState: PennyLoadState = PennyLoadState.Loading,
+    val isRefreshingPenny: Boolean = false,
+    val pennyStocks: List<PennyStockOpportunity> = emptyList(),
+    val selectedPennyFilter: PennyStockFilter = PennyStockFilter.UNDER_20,
+    val stockSearchQuery: String = "",
+    val stockSearchResults: List<StockSearchResult> = emptyList(),
+    val isSearchingStocks: Boolean = false,
+    val deepDiveState: StockDeepDiveState = StockDeepDiveState.Hidden,
+    val deepDiveInitialTab: DeepDiveHorizonTab = DeepDiveHorizonTab.LONG_TERM_1_2Y
 ) {
     val activeUnlistedIpos: List<IpoItem>
         get() = allIpos.filter { it.status != IpoStatus.LISTED }
@@ -232,6 +302,66 @@ data class IpoPulseUiState(
                     item.title.contains("sensex", ignoreCase = true)
             }
         }
+    val filteredLongTermStocks: List<LongTermStockAnalysis>
+        get() {
+            val base = longTermStocks.filter { stock ->
+                when (selectedLongTermFilter) {
+                    LongTermFilter.ALL -> true
+                    LongTermFilter.STRONG_BUY -> stock.verdict == LongTermVerdict.STRONG_BUY
+                    LongTermFilter.BUY_DIPS -> stock.verdict == LongTermVerdict.BUY_ON_DIPS
+                    LongTermFilter.SELL_EXIT -> stock.verdict == LongTermVerdict.SELL_EXIT ||
+                        stock.verdict == LongTermVerdict.BOOK_PROFIT
+                    LongTermFilter.NEAR_200DMA -> stock.distanceFrom200DmaPercent in -6.0..8.0
+                    LongTermFilter.TOP_CAGR -> stock.twoYearCagrPercent >= 12.0
+                }
+            }
+            return when (selectedLongTermFilter) {
+                LongTermFilter.TOP_CAGR -> base.sortedByDescending { it.twoYearCagrPercent }
+                LongTermFilter.NEAR_200DMA -> base.sortedBy { abs(it.distanceFrom200DmaPercent) }
+                else -> base.sortedByDescending { it.convictionScore }
+            }
+        }
+
+    val filteredUnder50Stocks: List<Under50StockOpportunity>
+        get() {
+            val base = under50Stocks.filter { stock ->
+                when (selectedUnder50Filter) {
+                    Under50Filter.STRICT_UNDER_50 -> stock.lastPrice <= 50.0
+                    Under50Filter.TOP_3_4M_BOOM -> stock.lastPrice <= 50.0 && stock.boomScore3To4M >= 55
+                    Under50Filter.BEST_LONG_HOLD -> stock.lastPrice <= 50.0 && stock.longTermHoldScore >= 52
+                    Under50Filter.BREAKOUT_READY -> stock.lastPrice <= 50.0 &&
+                        (stock.stage == BreakoutStage.COILED_BREAKOUT || stock.stage == BreakoutStage.EARLY_MOMENTUM)
+                    Under50Filter.ALL_LOW_PRICE -> stock.lastPrice <= 65.0
+                }
+            }
+            return when (selectedUnder50Filter) {
+                Under50Filter.TOP_3_4M_BOOM -> base.sortedByDescending { it.boomScore3To4M }
+                Under50Filter.BEST_LONG_HOLD -> base.sortedByDescending { it.longTermHoldScore }
+                else -> base.sortedByDescending { it.combinedScore }
+            }
+        }
+
+    val filteredPennyStocks: List<PennyStockOpportunity>
+        get() {
+            val base = pennyStocks.filter { stock ->
+                when (selectedPennyFilter) {
+                    PennyStockFilter.UNDER_20 -> stock.lastPrice <= 20.0
+                    PennyStockFilter.UNDER_10 -> stock.lastPrice <= 10.0
+                    PennyStockFilter.DAYS_SPIKE -> stock.daysBoomScore >= 58 ||
+                        stock.signal == PennyBoomSignal.IMMINENT_BREAKOUT
+                    PennyStockFilter.MONTHS_BOOM -> stock.monthsBoomScore >= 55 ||
+                        stock.signal == PennyBoomSignal.SWING_ACCUMULATE
+                    PennyStockFilter.VOLUME_BLAST -> stock.volumeBlastRatio3D >= 1.25
+                    PennyStockFilter.ALL_PENNY -> stock.lastPrice <= 30.0
+                }
+            }
+            return when (selectedPennyFilter) {
+                PennyStockFilter.DAYS_SPIKE -> base.sortedByDescending { it.daysBoomScore }
+                PennyStockFilter.MONTHS_BOOM -> base.sortedByDescending { it.monthsBoomScore }
+                PennyStockFilter.VOLUME_BLAST -> base.sortedByDescending { it.volumeBlastRatio3D }
+                else -> base.sortedByDescending { it.overallScore }
+            }
+        }
 }
 
 class IpoPulseViewModel(
@@ -243,11 +373,20 @@ class IpoPulseViewModel(
 
     private var hasSeededCalculatorFromLive = false
     private var lastIntradayFetchMillis: Long = 0L
+    private var lastLongTermFetchMillis: Long = 0L
+    private var lastUnder50FetchMillis: Long = 0L
+    private var lastPennyFetchMillis: Long = 0L
+    private var stockSearchJob: Job? = null
+    private var lastDeepDiveRequest: Triple<String, String, String>? = null
+    private var lastDeepDiveSector: String = "Equity"
 
     init {
         observePreferences()
         loadInitialAndPoll()
         loadIntradayAndPoll()
+        refreshLongTermScanner(isManual = false)
+        refreshUnder50Scanner(isManual = false)
+        refreshPennyBoomScanner(isManual = false)
     }
 
     private fun observePreferences() {
@@ -449,6 +588,357 @@ class IpoPulseViewModel(
                     }
                 }
         }
+    }
+
+    fun refreshMarketAnalyzer(isManual: Boolean = true) {
+        refreshIntradayDesk(isManual = isManual)
+        refreshLongTermScanner(isManual = isManual)
+        refreshUnder50Scanner(isManual = isManual)
+        refreshPennyBoomScanner(isManual = isManual)
+    }
+
+    fun refreshPennyBoomScanner(isManual: Boolean = true) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    isRefreshingPenny = true,
+                    pennyState = if (state.pennyStocks.isEmpty()) PennyLoadState.Loading else state.pennyState
+                )
+            }
+            repository.refreshPennyBoomScanner()
+                .onSuccess { list ->
+                    val now = System.currentTimeMillis()
+                    lastPennyFetchMillis = now
+                    _uiState.update { state ->
+                        state.copy(
+                            isRefreshingPenny = false,
+                            pennyStocks = list,
+                            pennyState = PennyLoadState.Ready(
+                                fetchedAtMillis = now,
+                                warningBanner = null
+                            )
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        if (state.pennyStocks.isNotEmpty()) {
+                            val current = state.pennyState as? PennyLoadState.Ready
+                            state.copy(
+                                isRefreshingPenny = false,
+                                pennyState = PennyLoadState.Ready(
+                                    fetchedAtMillis = current?.fetchedAtMillis ?: lastPennyFetchMillis,
+                                    warningBanner = "Penny scanner refresh failed — showing last synced stocks."
+                                )
+                            )
+                        } else {
+                            state.copy(
+                                isRefreshingPenny = false,
+                                pennyState = PennyLoadState.Error(
+                                    message = err.message ?: "Unable to load live NSE penny stocks."
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun selectPennyFilter(filter: PennyStockFilter) {
+        _uiState.update { it.copy(selectedPennyFilter = filter) }
+    }
+
+    fun openPennyDeepDive(stock: PennyStockOpportunity) {
+        openLongTermDeepDive(stock.longTermAnalysis)
+    }
+
+    fun refreshUnder50Scanner(isManual: Boolean = true) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    isRefreshingUnder50 = true,
+                    under50State = if (state.under50Stocks.isEmpty()) Under50LoadState.Loading else state.under50State
+                )
+            }
+            repository.refreshUnder50Scanner()
+                .onSuccess { list ->
+                    val now = System.currentTimeMillis()
+                    lastUnder50FetchMillis = now
+                    _uiState.update { state ->
+                        state.copy(
+                            isRefreshingUnder50 = false,
+                            under50Stocks = list,
+                            under50State = Under50LoadState.Ready(
+                                fetchedAtMillis = now,
+                                warningBanner = null
+                            )
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        if (state.under50Stocks.isNotEmpty()) {
+                            val current = state.under50State as? Under50LoadState.Ready
+                            state.copy(
+                                isRefreshingUnder50 = false,
+                                under50State = Under50LoadState.Ready(
+                                    fetchedAtMillis = current?.fetchedAtMillis ?: lastUnder50FetchMillis,
+                                    warningBanner = "Under-₹50 refresh failed — showing last synced stocks."
+                                )
+                            )
+                        } else {
+                            state.copy(
+                                isRefreshingUnder50 = false,
+                                under50State = Under50LoadState.Error(
+                                    message = err.message ?: "Unable to load live Under-₹50 NSE stocks."
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun selectUnder50Filter(filter: Under50Filter) {
+        _uiState.update { it.copy(selectedUnder50Filter = filter) }
+    }
+
+    fun openUnder50DeepDive(stock: Under50StockOpportunity) {
+        openLongTermDeepDive(stock.longTermAnalysis)
+    }
+
+    fun refreshLongTermScanner(isManual: Boolean = true) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    isRefreshingLongTerm = true,
+                    longTermState = if (state.longTermStocks.isEmpty()) LongTermLoadState.Loading else state.longTermState
+                )
+            }
+            repository.refreshLongTermScanner()
+                .onSuccess { list ->
+                    val now = System.currentTimeMillis()
+                    lastLongTermFetchMillis = now
+                    _uiState.update { state ->
+                        state.copy(
+                            isRefreshingLongTerm = false,
+                            longTermStocks = list,
+                            longTermState = LongTermLoadState.Ready(
+                                fetchedAtMillis = now,
+                                warningBanner = null
+                            )
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        if (state.longTermStocks.isNotEmpty()) {
+                            val current = state.longTermState as? LongTermLoadState.Ready
+                            state.copy(
+                                isRefreshingLongTerm = false,
+                                longTermState = LongTermLoadState.Ready(
+                                    fetchedAtMillis = current?.fetchedAtMillis ?: lastLongTermFetchMillis,
+                                    warningBanner = "1-2Y refresh failed — showing last synced stocks."
+                                )
+                            )
+                        } else {
+                            state.copy(
+                                isRefreshingLongTerm = false,
+                                longTermState = LongTermLoadState.Error(
+                                    message = err.message ?: "Unable to fetch 2-year stock data."
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun selectLongTermFilter(filter: LongTermFilter) {
+        _uiState.update { it.copy(selectedLongTermFilter = filter) }
+    }
+
+    fun updateStockSearchQuery(query: String) {
+        _uiState.update { it.copy(stockSearchQuery = query) }
+        stockSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _uiState.update { it.copy(stockSearchResults = emptyList(), isSearchingStocks = false) }
+            return
+        }
+        stockSearchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingStocks = true) }
+            delay(320L)
+            repository.searchStocks(trimmed)
+                .onSuccess { results ->
+                    _uiState.update { it.copy(stockSearchResults = results, isSearchingStocks = false) }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isSearchingStocks = false) }
+                }
+        }
+    }
+
+    fun clearStockSearch() {
+        stockSearchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                stockSearchQuery = "",
+                stockSearchResults = emptyList(),
+                isSearchingStocks = false
+            )
+        }
+    }
+
+    fun submitDirectStockLookup() {
+        val raw = _uiState.value.stockSearchQuery.trim()
+        if (raw.isBlank()) return
+        val firstMatch = _uiState.value.stockSearchResults.firstOrNull()
+        if (firstMatch != null) {
+            openSearchResultDeepDive(firstMatch)
+        } else {
+            val clean = raw.uppercase(java.util.Locale.US).replace(" ", "")
+            launchStockDeepDive(
+                yahooSymbol = clean,
+                shortSymbol = clean.substringBefore("."),
+                displayName = clean,
+                sectorOrTag = "Live Lookup",
+                initialTab = DeepDiveHorizonTab.LONG_TERM_1_2Y
+            )
+        }
+    }
+
+    fun openSearchResultDeepDive(result: StockSearchResult) {
+        clearStockSearch()
+        launchStockDeepDive(
+            yahooSymbol = result.yahooSymbol,
+            shortSymbol = result.shortSymbol,
+            displayName = result.companyName,
+            sectorOrTag = result.sectorOrType,
+            initialTab = DeepDiveHorizonTab.LONG_TERM_1_2Y
+        )
+    }
+
+    fun openLongTermDeepDive(stock: LongTermStockAnalysis) {
+        val matchingIntraday = _uiState.value.hotIntradayStocks.firstOrNull {
+            it.symbol.equals(stock.symbol, ignoreCase = true)
+        }
+        if (matchingIntraday != null) {
+            lastDeepDiveRequest = Triple(stock.yahooSymbol, stock.symbol, stock.displayName)
+            lastDeepDiveSector = stock.sectorOrTag
+            _uiState.update {
+                it.copy(
+                    deepDiveInitialTab = DeepDiveHorizonTab.LONG_TERM_1_2Y,
+                    deepDiveState = StockDeepDiveState.Ready(
+                        DualHorizonStockReport(
+                            yahooSymbol = stock.yahooSymbol,
+                            symbol = stock.symbol,
+                            displayName = stock.displayName,
+                            sectorOrTag = stock.sectorOrTag,
+                            longTerm = stock,
+                            intraday = matchingIntraday,
+                            fetchedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                )
+            }
+        } else {
+            launchStockDeepDive(
+                yahooSymbol = stock.yahooSymbol,
+                shortSymbol = stock.symbol,
+                displayName = stock.displayName,
+                sectorOrTag = stock.sectorOrTag,
+                initialTab = DeepDiveHorizonTab.LONG_TERM_1_2Y
+            )
+        }
+    }
+
+    fun openIntradayDeepDive(asset: IntradayAssetAnalysis) {
+        val matchingLongTerm = _uiState.value.longTermStocks.firstOrNull {
+            it.symbol.equals(asset.symbol, ignoreCase = true)
+        }
+        val yahooSym = asset.yahooSymbol.ifBlank { "${asset.symbol}.NS" }
+        if (matchingLongTerm != null) {
+            lastDeepDiveRequest = Triple(yahooSym, asset.symbol, asset.displayName)
+            lastDeepDiveSector = asset.sectorOrTag
+            _uiState.update {
+                it.copy(
+                    deepDiveInitialTab = DeepDiveHorizonTab.INTRADAY_INDICATORS,
+                    deepDiveState = StockDeepDiveState.Ready(
+                        DualHorizonStockReport(
+                            yahooSymbol = yahooSym,
+                            symbol = asset.symbol,
+                            displayName = asset.displayName,
+                            sectorOrTag = asset.sectorOrTag,
+                            longTerm = matchingLongTerm,
+                            intraday = asset,
+                            fetchedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                )
+            }
+        } else {
+            launchStockDeepDive(
+                yahooSymbol = yahooSym,
+                shortSymbol = asset.symbol,
+                displayName = asset.displayName,
+                sectorOrTag = asset.sectorOrTag,
+                initialTab = DeepDiveHorizonTab.INTRADAY_INDICATORS
+            )
+        }
+    }
+
+    private fun launchStockDeepDive(
+        yahooSymbol: String,
+        shortSymbol: String,
+        displayName: String,
+        sectorOrTag: String,
+        initialTab: DeepDiveHorizonTab
+    ) {
+        lastDeepDiveRequest = Triple(yahooSymbol, shortSymbol, displayName)
+        lastDeepDiveSector = sectorOrTag
+        _uiState.update {
+            it.copy(
+                deepDiveInitialTab = initialTab,
+                deepDiveState = StockDeepDiveState.Loading(displayLabel = shortSymbol.ifBlank { yahooSymbol })
+            )
+        }
+        viewModelScope.launch {
+            repository.analyzeStockDualHorizon(
+                yahooSymbol = yahooSymbol,
+                shortSymbol = shortSymbol,
+                displayName = displayName,
+                sectorOrTag = sectorOrTag
+            ).onSuccess { report ->
+                _uiState.update {
+                    it.copy(deepDiveState = StockDeepDiveState.Ready(report))
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        deepDiveState = StockDeepDiveState.Error(
+                            displayLabel = shortSymbol.ifBlank { yahooSymbol },
+                            message = err.message ?: "Unable to fetch live stock analysis."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryStockDeepDive() {
+        val req = lastDeepDiveRequest ?: return
+        launchStockDeepDive(
+            yahooSymbol = req.first,
+            shortSymbol = req.second,
+            displayName = req.third,
+            sectorOrTag = lastDeepDiveSector,
+            initialTab = _uiState.value.deepDiveInitialTab
+        )
+    }
+
+    fun dismissStockDeepDive() {
+        _uiState.update { it.copy(deepDiveState = StockDeepDiveState.Hidden) }
     }
 
     fun selectIntradaySubTab(tab: IntradaySubTab) {

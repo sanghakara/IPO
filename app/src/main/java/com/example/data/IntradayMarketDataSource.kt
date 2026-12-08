@@ -169,7 +169,8 @@ class IntradayMarketDataSource(
                 symbol = spec.shortSymbol,
                 displayName = spec.displayName,
                 sectorOrTag = spec.sectorOrTag,
-                isIndex = spec.isIndex
+                isIndex = spec.isIndex,
+                yahooSymbol = spec.yahooSymbol
             )
             if (parsed != null) return parsed
         }
@@ -205,7 +206,8 @@ class IntradayMarketDataSource(
         symbol: String,
         displayName: String,
         sectorOrTag: String,
-        isIndex: Boolean
+        isIndex: Boolean,
+        yahooSymbol: String = ""
     ): IntradayAssetAnalysis? {
         return try {
             val root = JSONObject(jsonText)
@@ -282,7 +284,8 @@ class IntradayMarketDataSource(
                 lastPrice = resolvedLastPrice,
                 previousClose = resolvedPrevClose,
                 candles = candles,
-                marketStateLabel = marketStateLabel
+                marketStateLabel = marketStateLabel,
+                yahooSymbol = yahooSymbol
             )
         } catch (_: Throwable) {
             null

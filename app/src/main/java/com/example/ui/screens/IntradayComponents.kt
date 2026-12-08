@@ -211,10 +211,10 @@ fun IndexBuySellCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("index_card_${asset.symbol.lowercase(Locale.US).replace(" ", "_")}"),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, financeColors.cardBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -312,6 +312,11 @@ fun IndexBuySellCard(
             // Key Technical Indicators Row
             IndicatorStrip(asset = asset)
 
+            // 6-Indicator Confluence Matrix (Supertrend, VWAP, EMA, MACD, RSI, Bollinger)
+            if (asset.indicatorVotes.isNotEmpty()) {
+                IntradayIndicatorMatrixGrid(votes = asset.indicatorVotes)
+            }
+
             // Classic Floor Pivots Ladder
             PivotLadderRow(pivots = asset.pivots, isIndex = asset.isIndex)
 
@@ -348,6 +353,7 @@ fun IndexBuySellCard(
 @Composable
 fun HotStockCard(
     stock: IntradayAssetAnalysis,
+    onOpenDeepDive: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val financeColors = LocalFinanceColors.current
@@ -360,10 +366,10 @@ fun HotStockCard(
             .fillMaxWidth()
             .clickable { expanded = !expanded }
             .testTag("hot_stock_card_${stock.symbol.lowercase(Locale.US)}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, financeColors.cardBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -371,13 +377,13 @@ fun HotStockCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top Row: Symbol + Sector + Hot Score + Signal
+            // Broker-Style Scrip Header: Left = Symbol + NSE + Name, Right = Live LTP + Day %
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -389,11 +395,11 @@ fun HotStockCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(4.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
@@ -401,7 +407,7 @@ fun HotStockCard(
                                     imageVector = Icons.Rounded.LocalFireDepartment,
                                     contentDescription = "Hot score",
                                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.size(12.dp)
+                                    modifier = Modifier.size(11.dp)
                                 )
                                 Text(
                                     text = "${stock.hotScore}",
@@ -421,27 +427,29 @@ fun HotStockCard(
                     )
                 }
 
-                IntradaySignalBadge(signal = stock.signal)
-            }
-
-            // Middle Row: Price & Change on Left + Mini Sparkline on Right
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
+                Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = Formatters.formatInrDecimal(stock.lastPrice),
                         style = MonoStyles.LargeFigure,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = "${formatSignedNumber(stock.changePoints)} (${Formatters.formatPercent(stock.changePercent)})",
                         style = MonoStyles.SmallFigure,
+                        fontWeight = FontWeight.SemiBold,
                         color = changeColor
                     )
                 }
+            }
+
+            // Signal Badge + Intraday Mini Sparkline
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IntradaySignalBadge(signal = stock.signal)
 
                 if (stock.sparklinePrices.size >= 2) {
                     IntradaySparklineChart(
@@ -449,8 +457,8 @@ fun HotStockCard(
                         vwap = stock.vwap,
                         isPositive = isUp,
                         modifier = Modifier
-                            .width(124.dp)
-                            .height(40.dp)
+                            .width(116.dp)
+                            .height(36.dp)
                     )
                 }
             }
@@ -464,8 +472,9 @@ fun HotStockCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val stTag = if (stock.supertrendBullish) "ST Buy" else "ST Sell"
                 Text(
-                    text = "VWAP ₹${formatCompactNum(stock.vwap)} · RSI ${String.format(Locale.US, "%.0f", stock.rsi14)} · Vol ${String.format(Locale.US, "%.1fx", stock.volumeSpikeRatio)}",
+                    text = "$stTag · ${stock.bullishIndicatorCount}/6 Bull · RSI ${String.format(Locale.US, "%.0f", stock.rsi14)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -477,7 +486,7 @@ fun HotStockCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = if (expanded) "Hide pivots" else "Pivots & logic",
+                        text = if (expanded) "Hide indicators" else "Indicators & pivots",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
@@ -494,6 +503,9 @@ fun HotStockCard(
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     HorizontalDivider(color = financeColors.cardBorder)
+                    if (stock.indicatorVotes.isNotEmpty()) {
+                        IntradayIndicatorMatrixGrid(votes = stock.indicatorVotes)
+                    }
                     PivotLadderRow(pivots = stock.pivots, isIndex = false)
                     stock.reasons.forEach { reason ->
                         Row(
@@ -513,6 +525,31 @@ fun HotStockCard(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                    if (onOpenDeepDive != null) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenDeepDive)
+                                .testTag("hot_stock_deep_dive_${stock.symbol.lowercase(Locale.US)}"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Open Full 1-2Y & Intraday Risk Analyzer",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
                     }
                 }
@@ -719,10 +756,10 @@ fun NewsArticleCard(
             .fillMaxWidth()
             .clickable(enabled = item.link.isNotBlank()) { onOpenArticle(item.link) }
             .testTag("news_card_${item.id.hashCode()}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, financeColors.cardBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier

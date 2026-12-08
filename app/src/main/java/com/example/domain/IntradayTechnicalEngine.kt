@@ -1,7 +1,9 @@
 package com.example.domain
 
+import com.example.model.IndicatorBias
 import com.example.model.IntradayAssetAnalysis
 import com.example.model.IntradayCandle
+import com.example.model.IntradayIndicatorVote
 import com.example.model.IntradaySignal
 import com.example.model.NewsSentiment
 import com.example.model.PivotLevels
@@ -10,10 +12,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
- * Quantitative intraday technical engine computing VWAP, EMA(9/21), RSI(14), ATR(14),
- * Classic Pivot Points, volume spike ratios, and actionable Buy/Sell Entry, Target & Stop-Loss levels
+ * Quantitative intraday technical engine computing VWAP, EMA(9/21), Supertrend(10,3),
+ * MACD(12,26,9), Bollinger Bands(20,2), RSI(14), ATR(14), Classic Pivot Points,
+ * volume spike ratios, and actionable Buy/Sell Entry, Target & Stop-Loss levels
  * from real 5-minute OHLCV candles.
  */
 object IntradayTechnicalEngine {
@@ -26,7 +30,9 @@ object IntradayTechnicalEngine {
         lastPrice: Double,
         previousClose: Double,
         candles: List<IntradayCandle>,
-        marketStateLabel: String = "LIVE"
+        marketStateLabel: String = "LIVE",
+        yahooSymbol: String = "",
+        currencySymbol: String = "₹"
     ): IntradayAssetAnalysis {
         val validCandles = candles.filter { it.close > 0.0 && it.high > 0.0 && it.low > 0.0 }
         val closes = validCandles.map { it.close }.ifEmpty { listOf(lastPrice) }
@@ -45,8 +51,11 @@ object IntradayTechnicalEngine {
         val rsi14 = computeRsi(closes, period = 14)
         val atr14 = computeAtr(validCandles, period = 14, fallbackPrice = safePrice)
         val volSpike = computeVolumeSpike(validCandles)
+        val (supertrendLevel, supertrendBullish) = computeSupertrend(validCandles, atr14, safePrice)
+        val (_, _, macdHist) = computeMacd(closes)
+        val (bbUpper, bbMid, bbLower) = computeBollingerBands(closes, period = 20, mult = 2.0)
 
-        // Classic floor pivots derived from session High/Low/Close (or previous close anchor)
+        // Classic floor pivots derived from session High/Low/Close
         val pivot = (dayHigh + dayLow + safePrice) / 3.0
         val r1 = (2.0 * pivot) - dayLow
         val s1 = (2.0 * pivot) - dayHigh
@@ -60,31 +69,108 @@ object IntradayTechnicalEngine {
             s2 = roundTick(s2)
         )
 
+        // 6-Indicator Intraday Signal Matrix
+        val vwapBias = when {
+            safePrice > vwap * 1.0008 -> IndicatorBias.BULLISH
+            safePrice < vwap * 0.9992 -> IndicatorBias.BEARISH
+            else -> IndicatorBias.NEUTRAL
+        }
+        val emaBias = when {
+            ema9 > ema21 * 1.0005 -> IndicatorBias.BULLISH
+            ema9 < ema21 * 0.9995 -> IndicatorBias.BEARISH
+            else -> IndicatorBias.NEUTRAL
+        }
+        val stBias = if (supertrendBullish) IndicatorBias.BULLISH else IndicatorBias.BEARISH
+        val macdBias = when {
+            macdHist > safePrice * 0.00015 -> IndicatorBias.BULLISH
+            macdHist < -safePrice * 0.00015 -> IndicatorBias.BEARISH
+            else -> IndicatorBias.NEUTRAL
+        }
+        val rsiBias = when {
+            rsi14 >= 55.0 -> IndicatorBias.BULLISH
+            rsi14 <= 45.0 -> IndicatorBias.BEARISH
+            else -> IndicatorBias.NEUTRAL
+        }
+        val bbWidth = (bbUpper - bbLower).takeIf { it > 0.0001 } ?: 1.0
+        val bbPct = ((safePrice - bbLower) / bbWidth).coerceIn(0.0, 1.0)
+        val bbBias = when {
+            safePrice > bbMid && bbPct >= 0.60 -> IndicatorBias.BULLISH
+            safePrice < bbMid && bbPct <= 0.40 -> IndicatorBias.BEARISH
+            else -> IndicatorBias.NEUTRAL
+        }
+
+        val indicatorVotes = listOf(
+            IntradayIndicatorVote(
+                name = "Supertrend",
+                valueLabel = if (supertrendBullish) "Buy > ${formatPlain(supertrendLevel)}" else "Sell < ${formatPlain(supertrendLevel)}",
+                bias = stBias
+            ),
+            IntradayIndicatorVote(
+                name = "VWAP",
+                valueLabel = if (safePrice >= vwap) "Above ${formatPlain(vwap)}" else "Below ${formatPlain(vwap)}",
+                bias = vwapBias
+            ),
+            IntradayIndicatorVote(
+                name = "EMA 9/21",
+                valueLabel = if (ema9 >= ema21) "Bullish Cross" else "Bearish Cross",
+                bias = emaBias
+            ),
+            IntradayIndicatorVote(
+                name = "MACD",
+                valueLabel = if (macdHist >= 0.0) "+${formatTwoDec(macdHist)}" else formatTwoDec(macdHist),
+                bias = macdBias
+            ),
+            IntradayIndicatorVote(
+                name = "RSI (14)",
+                valueLabel = formatOneDec(rsi14),
+                bias = rsiBias
+            ),
+            IntradayIndicatorVote(
+                name = "Bollinger",
+                valueLabel = "${(bbPct * 100.0).roundToInt()}% Band",
+                bias = bbBias
+            )
+        )
+
+        val bullishCount = indicatorVotes.count { it.bias == IndicatorBias.BULLISH }
+        val bearishCount = indicatorVotes.count { it.bias == IndicatorBias.BEARISH }
+
         // Multi-factor intraday scoring (-100 to +100)
         var score = 0
         val reasons = mutableListOf<String>()
 
-        if (safePrice > vwap * 1.0008) {
-            score += 24
+        if (vwapBias == IndicatorBias.BULLISH) {
+            score += 22
             reasons.add("Trading above session VWAP (${formatPlain(vwap)}), showing intraday buyer control.")
-        } else if (safePrice < vwap * 0.9992) {
-            score -= 24
+        } else if (vwapBias == IndicatorBias.BEARISH) {
+            score -= 22
             reasons.add("Trading below session VWAP (${formatPlain(vwap)}), indicating overhead selling pressure.")
         } else {
             reasons.add("Hovering near session VWAP (${formatPlain(vwap)}); wait for decisive breakout.")
         }
 
-        if (ema9 > ema21 * 1.0005) {
-            score += 22
+        if (emaBias == IndicatorBias.BULLISH) {
+            score += 20
             reasons.add("Bullish EMA 9 (${formatPlain(ema9)}) > EMA 21 (${formatPlain(ema21)}) short-term trend alignment.")
-        } else if (ema9 < ema21 * 0.9995) {
-            score -= 22
+        } else if (emaBias == IndicatorBias.BEARISH) {
+            score -= 20
             reasons.add("Bearish EMA 9 (${formatPlain(ema9)}) < EMA 21 (${formatPlain(ema21)}) downward momentum.")
         }
 
+        if (supertrendBullish) {
+            score += 14
+            reasons.add("Supertrend(10,3) is BULLISH with dynamic trailing support at ${formatPlain(supertrendLevel)}.")
+        } else {
+            score -= 14
+            reasons.add("Supertrend(10,3) is BEARISH with overhead resistance at ${formatPlain(supertrendLevel)}.")
+        }
+
+        if (macdBias == IndicatorBias.BULLISH) score += 8
+        else if (macdBias == IndicatorBias.BEARISH) score -= 8
+
         when {
             rsi14 in 56.0..72.0 -> {
-                score += 20
+                score += 18
                 reasons.add("Healthy bullish momentum with 5m RSI(14) at ${formatOneDec(rsi14)}.")
             }
             rsi14 > 72.0 -> {
@@ -92,7 +178,7 @@ object IntradayTechnicalEngine {
                 reasons.add("Strong upside impulse (RSI ${formatOneDec(rsi14)}) — slightly overbought, prefer buying pullbacks.")
             }
             rsi14 in 28.0..44.0 -> {
-                score -= 20
+                score -= 18
                 reasons.add("Bearish intraday momentum with 5m RSI(14) at ${formatOneDec(rsi14)}.")
             }
             rsi14 < 28.0 -> {
@@ -105,17 +191,17 @@ object IntradayTechnicalEngine {
         }
 
         if (changePct >= 1.0) {
-            score += 18
+            score += 14
         } else if (changePct >= 0.3) {
-            score += 10
+            score += 8
         } else if (changePct <= -1.0) {
-            score -= 18
+            score -= 14
         } else if (changePct <= -0.3) {
-            score -= 10
+            score -= 8
         }
 
         if (volSpike >= 1.5) {
-            if (score > 0) score += 12 else if (score < 0) score -= 12
+            if (score > 0) score += 10 else if (score < 0) score -= 10
             reasons.add("Volume surge detected (${formatOneDec(volSpike)}x session average), confirming institutional participation.")
         }
 
@@ -195,9 +281,19 @@ object IntradayTechnicalEngine {
             stopLoss = stopLoss,
             riskReward = rr,
             pivots = pivots,
-            reasons = reasons.take(3),
+            reasons = reasons.take(4),
             sparklinePrices = sparkline,
-            marketStateLabel = marketStateLabel
+            marketStateLabel = marketStateLabel,
+            yahooSymbol = yahooSymbol,
+            currencySymbol = currencySymbol,
+            supertrendLevel = roundTick(supertrendLevel),
+            supertrendBullish = supertrendBullish,
+            macdHistogram = macdHist,
+            bollingerUpper = roundTick(bbUpper),
+            bollingerLower = roundTick(bbLower),
+            bullishIndicatorCount = bullishCount,
+            bearishIndicatorCount = bearishCount,
+            indicatorVotes = indicatorVotes
         )
     }
 
@@ -316,6 +412,84 @@ object IntradayTechnicalEngine {
         return if (sessionAvg > 0.0) (recentAvg / sessionAvg).coerceIn(0.2, 8.0) else 1.0
     }
 
+    private fun computeSupertrend(
+        candles: List<IntradayCandle>,
+        atr: Double,
+        fallbackPrice: Double,
+        multiplier: Double = 3.0
+    ): Pair<Double, Boolean> {
+        if (candles.size < 3) {
+            return (fallbackPrice - atr * 2.0).coerceAtLeast(1.0) to true
+        }
+        var finalUpper = 0.0
+        var finalLower = 0.0
+        var isBullish = true
+        var supertrend = fallbackPrice
+
+        for (i in candles.indices) {
+            val c = candles[i]
+            val hl2 = (c.high + c.low) / 2.0
+            val basicUpper = hl2 + multiplier * atr
+            val basicLower = hl2 - multiplier * atr
+
+            if (i == 0) {
+                finalUpper = basicUpper
+                finalLower = basicLower
+                isBullish = c.close >= hl2
+                supertrend = if (isBullish) finalLower else finalUpper
+            } else {
+                val prevClose = candles[i - 1].close
+                finalUpper = if (basicUpper < finalUpper || prevClose > finalUpper) basicUpper else finalUpper
+                finalLower = if (basicLower > finalLower || prevClose < finalLower) basicLower else finalLower
+
+                isBullish = when {
+                    isBullish && c.close < finalLower -> false
+                    !isBullish && c.close > finalUpper -> true
+                    else -> isBullish
+                }
+                supertrend = if (isBullish) finalLower else finalUpper
+            }
+        }
+        return supertrend.coerceAtLeast(1.0) to isBullish
+    }
+
+    private fun computeEmaSeries(values: List<Double>, period: Int): List<Double> {
+        if (values.isEmpty()) return emptyList()
+        val k = 2.0 / (period + 1.0)
+        val out = ArrayList<Double>(values.size)
+        var ema = values.first()
+        out.add(ema)
+        for (i in 1 until values.size) {
+            ema = (values[i] - ema) * k + ema
+            out.add(ema)
+        }
+        return out
+    }
+
+    private fun computeMacd(closes: List<Double>): Triple<Double, Double, Double> {
+        if (closes.size < 12) return Triple(0.0, 0.0, 0.0)
+        val ema12 = computeEmaSeries(closes, 12)
+        val ema26 = computeEmaSeries(closes, min(26, closes.size))
+        val macd = ema12.indices.map { ema12[it] - ema26[it] }
+        val signal = computeEmaSeries(macd, 9)
+        val m = macd.last()
+        val s = signal.last()
+        return Triple(m, s, m - s)
+    }
+
+    private fun computeBollingerBands(
+        closes: List<Double>,
+        period: Int = 20,
+        mult: Double = 2.0
+    ): Triple<Double, Double, Double> {
+        if (closes.isEmpty()) return Triple(0.0, 0.0, 0.0)
+        val window = closes.takeLast(min(period, closes.size))
+        val mean = window.average()
+        val variance = window.map { (it - mean) * (it - mean) }.average()
+        val std = sqrt(variance.coerceAtLeast(0.0))
+        return Triple(mean + mult * std, mean, (mean - mult * std).coerceAtLeast(0.0))
+    }
+
     private fun downsample(values: List<Double>, maxPoints: Int): List<Double> {
         if (values.size <= maxPoints) return values
         val step = (values.size - 1).toDouble() / (maxPoints - 1).toDouble()
@@ -329,4 +503,6 @@ object IntradayTechnicalEngine {
     private fun formatPlain(v: Double): String = String.format(java.util.Locale.US, "%.1f", v)
 
     private fun formatOneDec(v: Double): String = String.format(java.util.Locale.US, "%.1f", v)
+
+    private fun formatTwoDec(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)
 }

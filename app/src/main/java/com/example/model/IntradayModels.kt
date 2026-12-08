@@ -30,6 +30,12 @@ data class PivotLevels(
     val s2: Double
 )
 
+data class IntradayIndicatorVote(
+    val name: String,
+    val valueLabel: String,
+    val bias: IndicatorBias
+)
+
 data class IntradayAssetAnalysis(
     val symbol: String,
     val displayName: String,
@@ -57,7 +63,17 @@ data class IntradayAssetAnalysis(
     val pivots: PivotLevels,
     val reasons: List<String>,
     val sparklinePrices: List<Double>,
-    val marketStateLabel: String
+    val marketStateLabel: String,
+    val yahooSymbol: String = "",
+    val currencySymbol: String = "₹",
+    val supertrendLevel: Double = vwap,
+    val supertrendBullish: Boolean = signal.isBullish,
+    val macdHistogram: Double = 0.0,
+    val bollingerUpper: Double = dayHigh,
+    val bollingerLower: Double = dayLow,
+    val bullishIndicatorCount: Int = 0,
+    val bearishIndicatorCount: Int = 0,
+    val indicatorVotes: List<IntradayIndicatorVote> = emptyList()
 )
 
 enum class NewsSentiment(val label: String) {
@@ -79,13 +95,16 @@ data class MarketNewsItem(
 )
 
 enum class IntradaySubTab(val label: String) {
-    NIFTY_INDEX("Nifty & Indices"),
-    HOT_STOCKS("Hot Stocks"),
-    LIVE_NEWS("Live News")
+    PENNY_BOOM("Penny Boom"),
+    UNDER_50("Under ₹50"),
+    LONG_TERM_1_2Y("1-2Y Long"),
+    HOT_STOCKS("Intraday"),
+    NIFTY_INDEX("Indices"),
+    LIVE_NEWS("News")
 }
 
 enum class HotStockFilter(val label: String) {
-    ALL("All Hot"),
+    ALL("All Signals"),
     BUY_CALLS("Buy Calls"),
     SELL_CALLS("Sell Calls"),
     TOP_MOVERS("Top Movers"),

@@ -6,28 +6,31 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.outlined.AutoGraph
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Calculate
-import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.TrackChanges
-import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Calculate
-import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -47,14 +50,17 @@ import com.example.data.IpoRepository
 import com.example.ui.AppDestination
 import com.example.ui.IpoPulseUiState
 import com.example.ui.IpoPulseViewModel
+import com.example.ui.StockDeepDiveState
 import com.example.ui.screens.IntradayDeskScreen
 import com.example.ui.screens.IpoDetailSheet
 import com.example.ui.screens.ListingStrategyScreen
 import com.example.ui.screens.MarketFeedScreen
 import com.example.ui.screens.ProfitCalculatorScreen
+import com.example.ui.screens.StockDeepDiveSheet
 import com.example.ui.screens.StrategyTargetEditorSheet
 import com.example.ui.screens.WatchlistScreen
 import com.example.ui.theme.IpoPulseTheme
+import com.example.ui.theme.LocalFinanceColors
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,18 +98,18 @@ private data class NavItemSpec(
 
 private val appNavItems = listOf(
     NavItemSpec(
-        destination = AppDestination.LIVE_FEED,
-        labelRes = R.string.nav_live_gmp,
-        selectedIcon = Icons.Rounded.ShowChart,
-        unselectedIcon = Icons.Outlined.ShowChart,
-        testTag = "nav_live_gmp"
-    ),
-    NavItemSpec(
         destination = AppDestination.INTRADAY,
         labelRes = R.string.nav_intraday,
-        selectedIcon = Icons.Rounded.Bolt,
-        unselectedIcon = Icons.Outlined.Bolt,
+        selectedIcon = Icons.Rounded.AutoGraph,
+        unselectedIcon = Icons.Outlined.AutoGraph,
         testTag = "nav_intraday"
+    ),
+    NavItemSpec(
+        destination = AppDestination.LIVE_FEED,
+        labelRes = R.string.nav_live_gmp,
+        selectedIcon = Icons.AutoMirrored.Rounded.ShowChart,
+        unselectedIcon = Icons.AutoMirrored.Outlined.ShowChart,
+        testTag = "nav_live_gmp"
     ),
     NavItemSpec(
         destination = AppDestination.STRATEGY,
@@ -133,8 +139,8 @@ fun IpoPulseAppShell(
     uiState: IpoPulseUiState,
     viewModel: IpoPulseViewModel
 ) {
-    BackHandler(enabled = uiState.currentDestination != AppDestination.LIVE_FEED) {
-        viewModel.selectDestination(AppDestination.LIVE_FEED)
+    BackHandler(enabled = uiState.currentDestination != AppDestination.INTRADAY) {
+        viewModel.selectDestination(AppDestination.INTRADAY)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -146,32 +152,43 @@ fun IpoPulseAppShell(
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
                 if (!useNavigationRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 3.dp
-                    ) {
-                        appNavItems.forEach { item ->
-                            val selected = uiState.currentDestination == item.destination
-                            val badgeCount = when (item.destination) {
-                                AppDestination.WATCHLIST -> uiState.watchlistedIpos.size
-                                AppDestination.STRATEGY -> uiState.customizedStrategyCount
-                                else -> 0
+                    val financeColors = LocalFinanceColors.current
+                    Column {
+                        HorizontalDivider(color = financeColors.cardBorder)
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp
+                        ) {
+                            appNavItems.forEach { item ->
+                                val selected = uiState.currentDestination == item.destination
+                                val badgeCount = when (item.destination) {
+                                    AppDestination.WATCHLIST -> uiState.watchlistedIpos.size
+                                    AppDestination.STRATEGY -> uiState.customizedStrategyCount
+                                    else -> 0
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.selectDestination(item.destination) },
+                                    icon = {
+                                        NavIconWithBadge(
+                                            selected = selected,
+                                            selectedIcon = item.selectedIcon,
+                                            unselectedIcon = item.unselectedIcon,
+                                            contentDescription = stringResource(item.labelRes),
+                                            badgeCount = badgeCount
+                                        )
+                                    },
+                                    label = { Text(stringResource(item.labelRes)) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag(item.testTag)
+                                )
                             }
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.selectDestination(item.destination) },
-                                icon = {
-                                    NavIconWithBadge(
-                                        selected = selected,
-                                        selectedIcon = item.selectedIcon,
-                                        unselectedIcon = item.unselectedIcon,
-                                        contentDescription = stringResource(item.labelRes),
-                                        badgeCount = badgeCount
-                                    )
-                                },
-                                label = { Text(stringResource(item.labelRes)) },
-                                modifier = Modifier.testTag(item.testTag)
-                            )
                         }
                     }
                 }
@@ -231,11 +248,22 @@ fun IpoPulseAppShell(
                     AppDestination.INTRADAY -> {
                         IntradayDeskScreen(
                             uiState = uiState,
-                            onRefresh = { viewModel.refreshIntradayDesk(isManual = true) },
+                            onRefresh = { viewModel.refreshMarketAnalyzer(isManual = true) },
                             onSelectSubTab = viewModel::selectIntradaySubTab,
+                            onSelectPennyFilter = viewModel::selectPennyFilter,
+                            onSelectUnder50Filter = viewModel::selectUnder50Filter,
+                            onSelectLongTermFilter = viewModel::selectLongTermFilter,
                             onSelectHotStockFilter = viewModel::selectHotStockFilter,
                             onSelectNewsFilter = viewModel::selectNewsFilter,
                             onSearchChange = viewModel::updateIntradaySearchQuery,
+                            onAnyStockQueryChange = viewModel::updateStockSearchQuery,
+                            onClearAnyStockQuery = viewModel::clearStockSearch,
+                            onSubmitAnyStockLookup = viewModel::submitDirectStockLookup,
+                            onSelectSearchResult = viewModel::openSearchResultDeepDive,
+                            onOpenPennyDeepDive = viewModel::openPennyDeepDive,
+                            onOpenUnder50DeepDive = viewModel::openUnder50DeepDive,
+                            onOpenLongTermDeepDive = viewModel::openLongTermDeepDive,
+                            onOpenIntradayDeepDive = viewModel::openIntradayDeepDive,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -306,6 +334,15 @@ fun IpoPulseAppShell(
                 onDismiss = viewModel::dismissStrategyEditor,
                 onSave = viewModel::saveStrategyPlan,
                 onResetOrDelete = viewModel::resetOrDeleteStrategyPlan
+            )
+        }
+
+        if (uiState.deepDiveState !is StockDeepDiveState.Hidden) {
+            StockDeepDiveSheet(
+                state = uiState.deepDiveState,
+                initialTab = uiState.deepDiveInitialTab,
+                onDismiss = viewModel::dismissStockDeepDive,
+                onRetry = viewModel::retryStockDeepDive
             )
         }
     }

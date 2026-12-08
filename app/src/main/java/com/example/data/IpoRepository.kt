@@ -1,14 +1,20 @@
 package com.example.data
 
 import com.example.model.CustomIpoStrategyPlan
+import com.example.model.DualHorizonStockReport
 import com.example.model.IntradayMarketSnapshot
 import com.example.model.IpoFeedSnapshot
+import com.example.model.LongTermStockAnalysis
+import com.example.model.PennyStockOpportunity
+import com.example.model.StockSearchResult
+import com.example.model.Under50StockOpportunity
 import kotlinx.coroutines.flow.Flow
 
 class IpoRepository(
     private val remoteDataSource: IpoGmpRemoteDataSource,
     private val localStore: IpoLocalStore,
-    private val intradayDataSource: IntradayMarketDataSource = IntradayMarketDataSource()
+    private val intradayDataSource: IntradayMarketDataSource = IntradayMarketDataSource(),
+    private val longTermDataSource: LongTermStockDataSource = LongTermStockDataSource()
 ) {
     val watchlistIdsFlow: Flow<Set<String>> = localStore.watchlistIdsFlow
     val defaultStcgTaxFlow: Flow<Boolean> = localStore.defaultStcgTaxFlow
@@ -26,6 +32,36 @@ class IpoRepository(
 
     suspend fun refreshIntradayDesk(): Result<IntradayMarketSnapshot> {
         return intradayDataSource.fetchIntradaySnapshot()
+    }
+
+    suspend fun refreshLongTermScanner(): Result<List<LongTermStockAnalysis>> {
+        return longTermDataSource.fetchCuratedLongTermAnalyses()
+    }
+
+    suspend fun refreshUnder50Scanner(): Result<List<Under50StockOpportunity>> {
+        return longTermDataSource.fetchUnder50Opportunities()
+    }
+
+    suspend fun refreshPennyBoomScanner(): Result<List<PennyStockOpportunity>> {
+        return longTermDataSource.fetchPennyBoomOpportunities()
+    }
+
+    suspend fun searchStocks(query: String): Result<List<StockSearchResult>> {
+        return longTermDataSource.searchStocks(query)
+    }
+
+    suspend fun analyzeStockDualHorizon(
+        yahooSymbol: String,
+        shortSymbol: String,
+        displayName: String,
+        sectorOrTag: String
+    ): Result<DualHorizonStockReport> {
+        return longTermDataSource.fetchDualHorizonReport(
+            yahooSymbol = yahooSymbol,
+            shortSymbol = shortSymbol,
+            displayName = displayName,
+            sectorOrTag = sectorOrTag
+        )
     }
 
     suspend fun toggleWatchlist(ipoId: String) {
