@@ -90,6 +90,9 @@ data class FinanceColors(
     val calcProfitHeroEnd: Color,
     val calcLossHeroStart: Color,
     val calcLossHeroEnd: Color,
+    val intradayHeroStart: Color,
+    val intradayHeroMid: Color,
+    val intradayHeroEnd: Color,
     val cardBorder: Color
 )
 
@@ -118,6 +121,9 @@ val LightFinanceColors = FinanceColors(
     calcProfitHeroEnd = Color(0xFF0284C7),
     calcLossHeroStart = Color(0xFFE11D48),
     calcLossHeroEnd = Color(0xFFEA580C),
+    intradayHeroStart = Color(0xFF0F766E),
+    intradayHeroMid = Color(0xFF0284C7),
+    intradayHeroEnd = Color(0xFF4F46E5),
     cardBorder = Color(0xFFE6ECF5)
 )
 
@@ -146,6 +152,9 @@ val DarkFinanceColors = FinanceColors(
     calcProfitHeroEnd = Color(0xFF0369A1),
     calcLossHeroStart = Color(0xFFBE123C),
     calcLossHeroEnd = Color(0xFFC2410C),
+    intradayHeroStart = Color(0xFF0D9488),
+    intradayHeroMid = Color(0xFF0369A1),
+    intradayHeroEnd = Color(0xFF4338CA),
     cardBorder = Color(0xFF28354C)
 )
 

@@ -1,16 +1,20 @@
 <resources>
     <string name="app_name">IPO Pulse</string>
-    <string name="nav_live_gmp">Live GMP</string>
+    <string name="nav_live_gmp">GMP</string>
+    <string name="nav_intraday">Intraday</string>
     <string name="nav_strategy">Strategy</string>
-    <string name="nav_calculator">Calculator</string>
-    <string name="nav_watchlist">Watchlist</string>
+    <string name="nav_calculator">Calc</string>
+    <string name="nav_watchlist">Saved</string>
     <string name="search_ipos_placeholder">Search company, board, or status…</string>
+    <string name="search_intraday_placeholder">Search NSE stock or sector…</string>
     <string name="refresh_live_data">Refresh live GMP</string>
+    <string name="refresh_intraday_data">Refresh live intraday signals and news</string>
     <string name="clear_search">Clear search</string>
     <string name="bookmark_ipo">Toggle watchlist</string>
     <string name="calculate_profit">Calculate Profit</string>
     <string name="retry">Retry</string>
     <string name="open_custom_calculator">Use Custom Calculator</string>
     <string name="disclaimer_gmp">Grey Market Premium (GMP) is an unofficial market indicator based on live third-party feeds and is not SEBI-regulated financial advice.</string>
+    <string name="disclaimer_intraday">Intraday Buy/Sell signals, targets, and stop-loss levels are algorithmic technical estimates computed from live 5-min price action (VWAP, EMA, RSI, ATR) for educational analysis only — not SEBI-registered investment advice.</string>
     <string name="market_banner_desc">Live IPO GMP market banner</string>
 </resources>

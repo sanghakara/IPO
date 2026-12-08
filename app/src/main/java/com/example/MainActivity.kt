@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.TrackChanges
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.ShowChart
@@ -45,6 +47,7 @@ import com.example.data.IpoRepository
 import com.example.ui.AppDestination
 import com.example.ui.IpoPulseUiState
 import com.example.ui.IpoPulseViewModel
+import com.example.ui.screens.IntradayDeskScreen
 import com.example.ui.screens.IpoDetailSheet
 import com.example.ui.screens.ListingStrategyScreen
 import com.example.ui.screens.MarketFeedScreen
@@ -94,6 +97,13 @@ private val appNavItems = listOf(
         selectedIcon = Icons.Rounded.ShowChart,
         unselectedIcon = Icons.Outlined.ShowChart,
         testTag = "nav_live_gmp"
+    ),
+    NavItemSpec(
+        destination = AppDestination.INTRADAY,
+        labelRes = R.string.nav_intraday,
+        selectedIcon = Icons.Rounded.Bolt,
+        unselectedIcon = Icons.Outlined.Bolt,
+        testTag = "nav_intraday"
     ),
     NavItemSpec(
         destination = AppDestination.STRATEGY,
@@ -214,6 +224,18 @@ fun IpoPulseAppShell(
                             onCalculateClick = viewModel::loadIpoIntoCalculator,
                             onToggleWatchlist = viewModel::toggleWatchlist,
                             onOpenCustomCalculator = viewModel::switchToCustomCalculator,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    AppDestination.INTRADAY -> {
+                        IntradayDeskScreen(
+                            uiState = uiState,
+                            onRefresh = { viewModel.refreshIntradayDesk(isManual = true) },
+                            onSelectSubTab = viewModel::selectIntradaySubTab,
+                            onSelectHotStockFilter = viewModel::selectHotStockFilter,
+                            onSelectNewsFilter = viewModel::selectNewsFilter,
+                            onSearchChange = viewModel::updateIntradaySearchQuery,
                             modifier = Modifier.weight(1f)
                         )
                     }

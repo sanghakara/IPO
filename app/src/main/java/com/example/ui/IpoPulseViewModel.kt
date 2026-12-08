@@ -7,12 +7,18 @@ import com.example.data.IpoRepository
 import com.example.domain.IpoProfitCalculator
 import com.example.domain.ListingStrategyEngine
 import com.example.model.CustomIpoStrategyPlan
+import com.example.model.HotStockFilter
+import com.example.model.IntradayAssetAnalysis
+import com.example.model.IntradaySubTab
 import com.example.model.IpoBoard
 import com.example.model.IpoFilter
 import com.example.model.IpoItem
 import com.example.model.IpoSortOption
 import com.example.model.IpoStatus
 import com.example.model.ListingStance
+import com.example.model.MarketNewsItem
+import com.example.model.NewsFilter
+import com.example.model.NewsSentiment
 import com.example.model.ProfitCalculationInput
 import com.example.model.ProfitCalculationResult
 import com.example.model.ResolvedIpoStrategy
@@ -25,12 +31,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 enum class AppDestination(val route: String) {
     LIVE_FEED("live_feed"),
+    INTRADAY("intraday"),
     STRATEGY("strategy"),
     CALCULATOR("calculator"),
     WATCHLIST("watchlist")
+}
+
+sealed interface IntradayLoadState {
+    data object Loading : IntradayLoadState
+    data class Ready(
+        val fetchedAtMillis: Long,
+        val warningBanner: String? = null
+    ) : IntradayLoadState
+
+    data class Error(val message: String) : IntradayLoadState
 }
 
 sealed interface FeedLoadState {
@@ -62,7 +80,17 @@ data class IpoPulseUiState(
     val editingStrategyPlan: CustomIpoStrategyPlan? = null,
     val editingStrategyLiveGmp: Double? = null,
     val calculatorInput: ProfitCalculationInput = ProfitCalculationInput(),
-    val calculatorResult: ProfitCalculationResult = IpoProfitCalculator.calculate(ProfitCalculationInput())
+    val calculatorResult: ProfitCalculationResult = IpoProfitCalculator.calculate(ProfitCalculationInput()),
+    // Intraday Nifty, Hot Stocks & Live Market News state
+    val intradayState: IntradayLoadState = IntradayLoadState.Loading,
+    val isRefreshingIntraday: Boolean = false,
+    val intradayIndices: List<IntradayAssetAnalysis> = emptyList(),
+    val hotIntradayStocks: List<IntradayAssetAnalysis> = emptyList(),
+    val intradayNews: List<MarketNewsItem> = emptyList(),
+    val selectedIntradaySubTab: IntradaySubTab = IntradaySubTab.NIFTY_INDEX,
+    val selectedHotStockFilter: HotStockFilter = HotStockFilter.ALL,
+    val selectedNewsFilter: NewsFilter = NewsFilter.ALL,
+    val intradaySearchQuery: String = ""
 ) {
     val activeUnlistedIpos: List<IpoItem>
         get() = allIpos.filter { it.status != IpoStatus.LISTED }
@@ -162,6 +190,48 @@ data class IpoPulseUiState(
                 .ifEmpty { activeUnlistedIpos }
             return if (active.isEmpty()) null else active.map { it.gmpPercent }.average()
         }
+
+    val filteredHotStocks: List<IntradayAssetAnalysis>
+        get() {
+            val q = intradaySearchQuery.trim()
+            val base = hotIntradayStocks.filter { stock ->
+                val matchesQuery = q.isBlank() ||
+                    stock.symbol.contains(q, ignoreCase = true) ||
+                    stock.displayName.contains(q, ignoreCase = true) ||
+                    stock.sectorOrTag.contains(q, ignoreCase = true)
+                val matchesFilter = when (selectedHotStockFilter) {
+                    HotStockFilter.ALL -> true
+                    HotStockFilter.BUY_CALLS -> stock.signal.isBullish
+                    HotStockFilter.SELL_CALLS -> stock.signal.isBearish
+                    HotStockFilter.TOP_MOVERS -> true
+                    HotStockFilter.VOLUME_SURGE -> stock.volumeSpikeRatio >= 1.15
+                }
+                matchesQuery && matchesFilter
+            }
+            return when (selectedHotStockFilter) {
+                HotStockFilter.TOP_MOVERS -> base.sortedByDescending { abs(it.changePercent) }
+                HotStockFilter.VOLUME_SURGE -> base.sortedByDescending { it.volumeSpikeRatio }
+                else -> base.sortedWith(
+                    compareByDescending<IntradayAssetAnalysis> { it.hotScore }
+                        .thenByDescending { abs(it.changePercent) }
+                )
+            }
+        }
+
+    val filteredIntradayNews: List<MarketNewsItem>
+        get() = intradayNews.filter { item ->
+            when (selectedNewsFilter) {
+                NewsFilter.ALL -> true
+                NewsFilter.BULLISH -> item.sentiment == NewsSentiment.BULLISH
+                NewsFilter.BEARISH -> item.sentiment == NewsSentiment.BEARISH
+                NewsFilter.NIFTY -> item.tags.any {
+                    it.equals("NIFTY", ignoreCase = true) ||
+                        it.equals("BANKNIFTY", ignoreCase = true) ||
+                        it.equals("SENSEX", ignoreCase = true)
+                } || item.title.contains("nifty", ignoreCase = true) ||
+                    item.title.contains("sensex", ignoreCase = true)
+            }
+        }
 }
 
 class IpoPulseViewModel(
@@ -172,10 +242,12 @@ class IpoPulseViewModel(
     val uiState: StateFlow<IpoPulseUiState> = _uiState.asStateFlow()
 
     private var hasSeededCalculatorFromLive = false
+    private var lastIntradayFetchMillis: Long = 0L
 
     init {
         observePreferences()
         loadInitialAndPoll()
+        loadIntradayAndPoll()
     }
 
     private fun observePreferences() {
@@ -311,8 +383,99 @@ class IpoPulseViewModel(
         }
     }
 
+    private fun loadIntradayAndPoll() {
+        viewModelScope.launch {
+            refreshIntradayDesk(isManual = false)
+            while (isActive) {
+                delay(60_000L)
+                if (_uiState.value.currentDestination == AppDestination.INTRADAY) {
+                    refreshIntradayDesk(isManual = false)
+                }
+            }
+        }
+    }
+
+    fun refreshIntradayDesk(isManual: Boolean = true) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                val hasData = state.intradayIndices.isNotEmpty() ||
+                    state.hotIntradayStocks.isNotEmpty() ||
+                    state.intradayNews.isNotEmpty()
+                state.copy(
+                    isRefreshingIntraday = true,
+                    intradayState = if (!hasData) IntradayLoadState.Loading else state.intradayState
+                )
+            }
+
+            repository.refreshIntradayDesk()
+                .onSuccess { snapshot ->
+                    lastIntradayFetchMillis = snapshot.fetchedAtMillis
+                    _uiState.update { state ->
+                        state.copy(
+                            isRefreshingIntraday = false,
+                            intradayIndices = snapshot.indices.ifEmpty { state.intradayIndices },
+                            hotIntradayStocks = snapshot.hotStocks.ifEmpty { state.hotIntradayStocks },
+                            intradayNews = snapshot.news.ifEmpty { state.intradayNews },
+                            intradayState = IntradayLoadState.Ready(
+                                fetchedAtMillis = snapshot.fetchedAtMillis,
+                                warningBanner = null
+                            )
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update { state ->
+                        val hasData = state.intradayIndices.isNotEmpty() ||
+                            state.hotIntradayStocks.isNotEmpty() ||
+                            state.intradayNews.isNotEmpty()
+                        if (hasData) {
+                            val currentReady = state.intradayState as? IntradayLoadState.Ready
+                            state.copy(
+                                isRefreshingIntraday = false,
+                                intradayState = IntradayLoadState.Ready(
+                                    fetchedAtMillis = currentReady?.fetchedAtMillis ?: lastIntradayFetchMillis,
+                                    warningBanner = "Live intraday refresh failed — showing last synced prices & headlines."
+                                )
+                            )
+                        } else {
+                            state.copy(
+                                isRefreshingIntraday = false,
+                                intradayState = IntradayLoadState.Error(
+                                    message = error.message
+                                        ?: "Unable to load live Nifty/NSE intraday quotes or news."
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun selectIntradaySubTab(tab: IntradaySubTab) {
+        _uiState.update { it.copy(selectedIntradaySubTab = tab) }
+    }
+
+    fun selectHotStockFilter(filter: HotStockFilter) {
+        _uiState.update { it.copy(selectedHotStockFilter = filter) }
+    }
+
+    fun selectNewsFilter(filter: NewsFilter) {
+        _uiState.update { it.copy(selectedNewsFilter = filter) }
+    }
+
+    fun updateIntradaySearchQuery(query: String) {
+        _uiState.update { it.copy(intradaySearchQuery = query) }
+    }
+
     fun selectDestination(destination: AppDestination) {
         _uiState.update { it.copy(currentDestination = destination) }
+        if (destination == AppDestination.INTRADAY) {
+            val stale = System.currentTimeMillis() - lastIntradayFetchMillis > 45_000L
+            val inError = _uiState.value.intradayState is IntradayLoadState.Error
+            if ((stale || inError) && !_uiState.value.isRefreshingIntraday) {
+                refreshIntradayDesk(isManual = false)
+            }
+        }
     }
 
     fun updateSearchQuery(query: String) {

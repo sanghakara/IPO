@@ -1,12 +1,14 @@
 package com.example.data
 
 import com.example.model.CustomIpoStrategyPlan
+import com.example.model.IntradayMarketSnapshot
 import com.example.model.IpoFeedSnapshot
 import kotlinx.coroutines.flow.Flow
 
 class IpoRepository(
     private val remoteDataSource: IpoGmpRemoteDataSource,
-    private val localStore: IpoLocalStore
+    private val localStore: IpoLocalStore,
+    private val intradayDataSource: IntradayMarketDataSource = IntradayMarketDataSource()
 ) {
     val watchlistIdsFlow: Flow<Set<String>> = localStore.watchlistIdsFlow
     val defaultStcgTaxFlow: Flow<Boolean> = localStore.defaultStcgTaxFlow
@@ -20,6 +22,10 @@ class IpoRepository(
             localStore.saveLiveSnapshot(snapshot)
         }
         return result
+    }
+
+    suspend fun refreshIntradayDesk(): Result<IntradayMarketSnapshot> {
+        return intradayDataSource.fetchIntradaySnapshot()
     }
 
     suspend fun toggleWatchlist(ipoId: String) {
