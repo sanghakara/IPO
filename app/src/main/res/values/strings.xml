@@ -7,7 +7,7 @@
     <string name="nav_watchlist">Saved</string>
     <string name="search_ipos_placeholder">Search company, board, or status…</string>
     <string name="search_intraday_placeholder">Filter intraday stock or sector…</string>
-    <string name="search_any_stock_placeholder">Analyze any stock (e.g. RELIANCE, TCS, ITC, NVDA)…</string>
+    <string name="search_any_stock_placeholder">Search &amp; add any stock (RELIANCE, SUZLON, ZOMATO)…</string>
     <string name="refresh_live_data">Refresh live GMP</string>
     <string name="refresh_intraday_data">Refresh live 1-2Y and intraday stock signals</string>
     <string name="clear_search">Clear search</string>

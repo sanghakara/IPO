@@ -95,6 +95,7 @@ data class MarketNewsItem(
 )
 
 enum class IntradaySubTab(val label: String) {
+    MY_STOCKS("My Stocks"),
     PENNY_BOOM("Penny Boom"),
     UNDER_50("Under ₹50"),
     LONG_TERM_1_2Y("1-2Y Long"),

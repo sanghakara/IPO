@@ -259,7 +259,12 @@ fun IpoPulseAppShell(
                             onAnyStockQueryChange = viewModel::updateStockSearchQuery,
                             onClearAnyStockQuery = viewModel::clearStockSearch,
                             onSubmitAnyStockLookup = viewModel::submitDirectStockLookup,
+                            onAddDirectStock = viewModel::addDirectStockToMyStocks,
                             onSelectSearchResult = viewModel::openSearchResultDeepDive,
+                            onAddSearchResult = viewModel::addSearchResultToMyStocks,
+                            onQuickAddStock = { viewModel.addSavedStockEntry(it, switchToMyStocks = true) },
+                            onRemoveSavedStock = viewModel::removeSavedStock,
+                            onOpenMyStockDeepDive = viewModel::openMyStockDeepDive,
                             onOpenPennyDeepDive = viewModel::openPennyDeepDive,
                             onOpenUnder50DeepDive = viewModel::openUnder50DeepDive,
                             onOpenLongTermDeepDive = viewModel::openLongTermDeepDive,
@@ -338,9 +343,16 @@ fun IpoPulseAppShell(
         }
 
         if (uiState.deepDiveState !is StockDeepDiveState.Hidden) {
+            val readyReport = (uiState.deepDiveState as? StockDeepDiveState.Ready)?.report
+            val isSavedInMyStocks = readyReport != null && uiState.savedStockEntries.any {
+                it.yahooSymbol.equals(readyReport.yahooSymbol, ignoreCase = true) ||
+                    it.shortSymbol.equals(readyReport.symbol, ignoreCase = true)
+            }
             StockDeepDiveSheet(
                 state = uiState.deepDiveState,
                 initialTab = uiState.deepDiveInitialTab,
+                isSavedInMyStocks = isSavedInMyStocks,
+                onToggleSaveStock = viewModel::toggleSavedStockFromReport,
                 onDismiss = viewModel::dismissStockDeepDive,
                 onRetry = viewModel::retryStockDeepDive
             )

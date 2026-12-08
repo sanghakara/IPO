@@ -53,16 +53,19 @@ import com.example.model.IntradayAssetAnalysis
 import com.example.model.IntradaySubTab
 import com.example.model.LongTermFilter
 import com.example.model.LongTermStockAnalysis
+import com.example.model.MySavedStockAnalysis
 import com.example.model.NewsFilter
 import com.example.model.PennyBoomSignal
 import com.example.model.PennyStockFilter
 import com.example.model.PennyStockOpportunity
+import com.example.model.SavedStockEntry
 import com.example.model.StockSearchResult
 import com.example.model.Under50Filter
 import com.example.model.Under50StockOpportunity
 import com.example.ui.IntradayLoadState
 import com.example.ui.IpoPulseUiState
 import com.example.ui.LongTermLoadState
+import com.example.ui.MyStocksLoadState
 import com.example.ui.PennyLoadState
 import com.example.ui.Under50LoadState
 import com.example.ui.theme.LocalFinanceColors
@@ -83,7 +86,12 @@ fun IntradayDeskScreen(
     onAnyStockQueryChange: (String) -> Unit,
     onClearAnyStockQuery: () -> Unit,
     onSubmitAnyStockLookup: () -> Unit,
+    onAddDirectStock: () -> Unit,
     onSelectSearchResult: (StockSearchResult) -> Unit,
+    onAddSearchResult: (StockSearchResult) -> Unit,
+    onQuickAddStock: (SavedStockEntry) -> Unit,
+    onRemoveSavedStock: (String) -> Unit,
+    onOpenMyStockDeepDive: (MySavedStockAnalysis) -> Unit,
     onOpenPennyDeepDive: (PennyStockOpportunity) -> Unit,
     onOpenUnder50DeepDive: (Under50StockOpportunity) -> Unit,
     onOpenLongTermDeepDive: (LongTermStockAnalysis) -> Unit,
@@ -107,7 +115,8 @@ fun IntradayDeskScreen(
     val isRefreshingAny = uiState.isRefreshingIntraday ||
         uiState.isRefreshingLongTerm ||
         uiState.isRefreshingUnder50 ||
-        uiState.isRefreshingPenny
+        uiState.isRefreshingPenny ||
+        uiState.isRefreshingMyStocks
 
     Column(modifier = modifier.fillMaxSize()) {
         // Pinned Broker Header: Markets Bar + Live NIFTY/SENSEX Ticker + Search + Underlined Tabs
@@ -118,7 +127,9 @@ fun IntradayDeskScreen(
             onAnyStockQueryChange = onAnyStockQueryChange,
             onClearAnyStockQuery = onClearAnyStockQuery,
             onSubmitAnyStockLookup = onSubmitAnyStockLookup,
-            onSelectSearchResult = onSelectSearchResult
+            onAddDirectStock = onAddDirectStock,
+            onSelectSearchResult = onSelectSearchResult,
+            onAddSearchResult = onAddSearchResult
         )
 
         PullToRefreshBox(
@@ -139,6 +150,61 @@ fun IntradayDeskScreen(
                 ) {
                     // Sub-Tab Content
                     when (uiState.selectedIntradaySubTab) {
+                        IntradaySubTab.MY_STOCKS -> {
+                            val myWarning = (uiState.myStocksState as? MyStocksLoadState.Ready)?.warningBanner
+                            if (myWarning != null) {
+                                item(key = "my_stocks_warning") {
+                                    WarningPillBanner(message = myWarning)
+                                }
+                            }
+
+                            when (val myState = uiState.myStocksState) {
+                                is MyStocksLoadState.Empty -> {
+                                    item(key = "my_stocks_empty") {
+                                        MyStocksEmptyCard(onQuickAddStock = onQuickAddStock)
+                                    }
+                                }
+
+                                is MyStocksLoadState.Loading -> {
+                                    item(key = "my_stocks_loading") {
+                                        ScannerLoadingCard(
+                                            title = "Analyzing Your Added Stocks…",
+                                            subtitle = "Computing live Buy/Avoid verdict, 50/200 DMA, RSI, and 3M / 6M / 1Y / 2Y price predictions"
+                                        )
+                                    }
+                                }
+
+                                is MyStocksLoadState.Error -> {
+                                    item(key = "my_stocks_error") {
+                                        IntradayErrorCard(
+                                            title = "Unable to Analyze Saved Stocks",
+                                            message = myState.message,
+                                            onRetry = onRefresh
+                                        )
+                                    }
+                                }
+
+                                is MyStocksLoadState.Ready -> {
+                                    if (uiState.myStockAnalyses.isEmpty()) {
+                                        item(key = "my_stocks_empty_ready") {
+                                            MyStocksEmptyCard(onQuickAddStock = onQuickAddStock)
+                                        }
+                                    } else {
+                                        items(
+                                            items = uiState.myStockAnalyses,
+                                            key = { "my_${it.entry.yahooSymbol}" }
+                                        ) { item ->
+                                            MySavedStockCard(
+                                                item = item,
+                                                onClick = { onOpenMyStockDeepDive(item) },
+                                                onRemove = { onRemoveSavedStock(item.entry.yahooSymbol) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         IntradaySubTab.PENNY_BOOM -> {
                             val pennyWarning = (uiState.pennyState as? PennyLoadState.Ready)?.warningBanner
                             if (pennyWarning != null) {
@@ -529,7 +595,7 @@ fun IntradayDeskScreen(
                                             }
                                         }
 
-                                        IntradaySubTab.PENNY_BOOM, IntradaySubTab.UNDER_50, IntradaySubTab.LONG_TERM_1_2Y -> Unit
+                                        IntradaySubTab.MY_STOCKS, IntradaySubTab.PENNY_BOOM, IntradaySubTab.UNDER_50, IntradaySubTab.LONG_TERM_1_2Y -> Unit
                                     }
                                 }
                             }

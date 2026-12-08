@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
@@ -75,6 +78,8 @@ import kotlin.math.max
 fun StockDeepDiveSheet(
     state: StockDeepDiveState,
     initialTab: DeepDiveHorizonTab,
+    isSavedInMyStocks: Boolean = false,
+    onToggleSaveStock: ((DualHorizonStockReport) -> Unit)? = null,
     onDismiss: () -> Unit,
     onRetry: () -> Unit
 ) {
@@ -151,6 +156,8 @@ fun StockDeepDiveSheet(
                 StockDeepDiveContent(
                     report = state.report,
                     selectedTab = selectedTab,
+                    isSavedInMyStocks = isSavedInMyStocks,
+                    onToggleSaveStock = onToggleSaveStock,
                     onSelectTab = { selectedTab = it },
                     onDismiss = onDismiss
                 )
@@ -163,6 +170,8 @@ fun StockDeepDiveSheet(
 private fun StockDeepDiveContent(
     report: DualHorizonStockReport,
     selectedTab: DeepDiveHorizonTab,
+    isSavedInMyStocks: Boolean,
+    onToggleSaveStock: ((DualHorizonStockReport) -> Unit)?,
     onSelectTab: (DeepDiveHorizonTab) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -213,12 +222,47 @@ private fun StockDeepDiveContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = formatCurrencyPrice(activePrice, currency),
-                        style = MonoStyles.LargeFigure,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = formatCurrencyPrice(activePrice, currency),
+                            style = MonoStyles.LargeFigure,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (onToggleSaveStock != null) {
+                            val fc = LocalFinanceColors.current
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onToggleSaveStock(report) }
+                                    .testTag("deep_dive_save_stock_button"),
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSavedInMyStocks) fc.gainContainer else MaterialTheme.colorScheme.primary
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSavedInMyStocks) Icons.Rounded.Check else Icons.Rounded.Add,
+                                        contentDescription = if (isSavedInMyStocks) "Saved in My Stocks" else "Add to My Stocks",
+                                        tint = if (isSavedInMyStocks) fc.onGainContainer else MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (isSavedInMyStocks) "In My Stocks" else "Add to My Stocks",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSavedInMyStocks) fc.onGainContainer else MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 IconButton(
@@ -305,6 +349,12 @@ private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
     val capitalPresets = listOf(25_000.0, 50_000.0, 100_000.0, 250_000.0, 500_000.0)
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Clear "Should You Invest?" Verdict & Multi-Horizon (3M / 6M / 1Y / 2Y) Predictions
+        StockPredictionVerdictCard(stock = stock)
+
+        // Institutional Pro Strategy Playbook: Stage Analysis, Exact 3-Tranche Buy & Sell Ladder, 5-Strategy Scorecard
+        ProStrategyPlaybookSection(stock = stock)
+
         // Verdict + Conviction Score Card
         Surface(
             shape = RoundedCornerShape(18.dp),

@@ -28,10 +28,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Newspaper
@@ -83,7 +86,9 @@ fun BrokerMarketHeader(
     onAnyStockQueryChange: (String) -> Unit,
     onClearAnyStockQuery: () -> Unit,
     onSubmitAnyStockLookup: () -> Unit,
+    onAddDirectStock: () -> Unit,
     onSelectSearchResult: (StockSearchResult) -> Unit,
+    onAddSearchResult: (StockSearchResult) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val financeColors = LocalFinanceColors.current
@@ -202,21 +207,26 @@ fun BrokerMarketHeader(
                 onClickIndex = { onSelectSubTab(IntradaySubTab.NIFTY_INDEX) }
             )
 
-            // 3. Friendly Broker Search Input
+            // 3. Friendly Broker Search & Add Stock Input
+            val savedSymbols = uiState.savedStockEntries.mapTo(hashSetOf()) { it.yahooSymbol.uppercase(Locale.US) }
             BrokerStockSearchBar(
                 query = uiState.stockSearchQuery,
                 isSearching = uiState.isSearchingStocks,
                 results = uiState.stockSearchResults,
+                savedStockSymbols = savedSymbols,
                 onQueryChange = onAnyStockQueryChange,
                 onClear = onClearAnyStockQuery,
                 onSubmit = onSubmitAnyStockLookup,
+                onAddDirectStock = onAddDirectStock,
                 onSelectResult = onSelectSearchResult,
+                onAddResult = onAddSearchResult,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
             )
 
             // 4. Clean Underlined Broker Sub-Tab Bar
             BrokerUnderlineTabRow(
                 selectedTab = uiState.selectedIntradaySubTab,
+                savedCount = uiState.savedStockEntries.size,
                 onSelectTab = onSelectSubTab
             )
 
@@ -330,10 +340,13 @@ private fun BrokerStockSearchBar(
     query: String,
     isSearching: Boolean,
     results: List<StockSearchResult>,
+    savedStockSymbols: Set<String>,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
     onSubmit: () -> Unit,
+    onAddDirectStock: () -> Unit,
     onSelectResult: (StockSearchResult) -> Unit,
+    onAddResult: (StockSearchResult) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val financeColors = LocalFinanceColors.current
@@ -395,13 +408,19 @@ private fun BrokerStockSearchBar(
             )
             if (query.trim().length >= 2) {
                 FilledTonalButton(
-                    onClick = onSubmit,
+                    onClick = onAddDirectStock,
                     modifier = Modifier
                         .height(52.dp)
-                        .testTag("any_stock_analyze_button"),
+                        .testTag("any_stock_add_button"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Analyze", fontWeight = FontWeight.Bold)
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Add", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -416,11 +435,12 @@ private fun BrokerStockSearchBar(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     results.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = financeColors.cardBorder)
+                        val isSaved = item.yahooSymbol.uppercase(Locale.US) in savedStockSymbols
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onSelectResult(item) }
-                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("search_result_${item.shortSymbol.lowercase(Locale.US)}"),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -456,17 +476,49 @@ private fun BrokerStockSearchBar(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "Analyze",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onAddResult(item) }
+                                        .testTag("search_add_${item.shortSymbol.lowercase(Locale.US)}"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isSaved) financeColors.gainContainer else MaterialTheme.colorScheme.primary
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSaved) Icons.Rounded.Check else Icons.Rounded.Add,
+                                            contentDescription = if (isSaved) "Added" else "Add to My Stocks",
+                                            tint = if (isSaved) financeColors.onGainContainer else MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = if (isSaved) "Added" else "Add",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSaved) financeColors.onGainContainer else MaterialTheme.colorScheme.onPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "Predict",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -479,6 +531,7 @@ private fun BrokerStockSearchBar(
 @Composable
 private fun BrokerUnderlineTabRow(
     selectedTab: IntradaySubTab,
+    savedCount: Int,
     onSelectTab: (IntradaySubTab) -> Unit
 ) {
     LazyRow(
@@ -491,6 +544,7 @@ private fun BrokerUnderlineTabRow(
         items(IntradaySubTab.entries) { tab ->
             val selected = selectedTab == tab
             val tabIcon = when (tab) {
+                IntradaySubTab.MY_STOCKS -> Icons.Rounded.BookmarkAdded
                 IntradaySubTab.PENNY_BOOM -> Icons.Rounded.RocketLaunch
                 IntradaySubTab.UNDER_50 -> Icons.Rounded.LocalFireDepartment
                 IntradaySubTab.LONG_TERM_1_2Y -> Icons.Rounded.AutoGraph
@@ -502,6 +556,11 @@ private fun BrokerUnderlineTabRow(
                 MaterialTheme.colorScheme.primary
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val displayLabel = if (tab == IntradaySubTab.MY_STOCKS && savedCount > 0) {
+                "${tab.label} ($savedCount)"
+            } else {
+                tab.label
             }
 
             Column(
@@ -524,7 +583,7 @@ private fun BrokerUnderlineTabRow(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = tab.label,
+                        text = displayLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = contentColor,
@@ -533,7 +592,7 @@ private fun BrokerUnderlineTabRow(
                 }
                 Box(
                     modifier = Modifier
-                        .width(if (selected) 54.dp else 0.dp)
+                        .width(if (selected) 58.dp else 0.dp)
                         .height(3.dp)
                         .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
                         .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface)

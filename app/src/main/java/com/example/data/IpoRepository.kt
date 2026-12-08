@@ -5,7 +5,9 @@ import com.example.model.DualHorizonStockReport
 import com.example.model.IntradayMarketSnapshot
 import com.example.model.IpoFeedSnapshot
 import com.example.model.LongTermStockAnalysis
+import com.example.model.MySavedStockAnalysis
 import com.example.model.PennyStockOpportunity
+import com.example.model.SavedStockEntry
 import com.example.model.StockSearchResult
 import com.example.model.Under50StockOpportunity
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +21,7 @@ class IpoRepository(
     val watchlistIdsFlow: Flow<Set<String>> = localStore.watchlistIdsFlow
     val defaultStcgTaxFlow: Flow<Boolean> = localStore.defaultStcgTaxFlow
     val strategyPlansFlow: Flow<Map<String, CustomIpoStrategyPlan>> = localStore.strategyPlansFlow
+    val savedStocksFlow: Flow<List<SavedStockEntry>> = localStore.savedStocksFlow
 
     suspend fun getCachedSnapshot(): IpoFeedSnapshot? = localStore.readCachedSnapshot()
 
@@ -78,5 +81,17 @@ class IpoRepository(
 
     suspend fun removeStrategyPlan(ipoId: String) {
         localStore.removeStrategyPlan(ipoId)
+    }
+
+    suspend fun addSavedStock(entry: SavedStockEntry) {
+        localStore.addSavedStock(entry)
+    }
+
+    suspend fun removeSavedStock(yahooSymbol: String) {
+        localStore.removeSavedStock(yahooSymbol)
+    }
+
+    suspend fun analyzeSavedStocks(entries: List<SavedStockEntry>): Result<List<MySavedStockAnalysis>> {
+        return longTermDataSource.fetchSavedStockAnalyses(entries)
     }
 }

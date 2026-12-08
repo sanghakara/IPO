@@ -23,6 +23,7 @@ import com.example.model.LongTermFilter
 import com.example.model.LongTermStockAnalysis
 import com.example.model.LongTermVerdict
 import com.example.model.MarketNewsItem
+import com.example.model.MySavedStockAnalysis
 import com.example.model.NewsFilter
 import com.example.model.NewsSentiment
 import com.example.model.PennyBoomSignal
@@ -31,6 +32,7 @@ import com.example.model.PennyStockOpportunity
 import com.example.model.ProfitCalculationInput
 import com.example.model.ProfitCalculationResult
 import com.example.model.ResolvedIpoStrategy
+import com.example.model.SavedStockEntry
 import com.example.model.StockSearchResult
 import com.example.model.StrategyFilter
 import com.example.model.SubscriptionTier
@@ -94,6 +96,17 @@ sealed interface PennyLoadState {
     data class Error(val message: String) : PennyLoadState
 }
 
+sealed interface MyStocksLoadState {
+    data object Empty : MyStocksLoadState
+    data object Loading : MyStocksLoadState
+    data class Ready(
+        val fetchedAtMillis: Long,
+        val warningBanner: String? = null
+    ) : MyStocksLoadState
+
+    data class Error(val message: String) : MyStocksLoadState
+}
+
 sealed interface StockDeepDiveState {
     data object Hidden : StockDeepDiveState
     data class Loading(val displayLabel: String) : StockDeepDiveState
@@ -137,7 +150,7 @@ data class IpoPulseUiState(
     val intradayIndices: List<IntradayAssetAnalysis> = emptyList(),
     val hotIntradayStocks: List<IntradayAssetAnalysis> = emptyList(),
     val intradayNews: List<MarketNewsItem> = emptyList(),
-    val selectedIntradaySubTab: IntradaySubTab = IntradaySubTab.PENNY_BOOM,
+    val selectedIntradaySubTab: IntradaySubTab = IntradaySubTab.MY_STOCKS,
     val selectedHotStockFilter: HotStockFilter = HotStockFilter.ALL,
     val selectedNewsFilter: NewsFilter = NewsFilter.ALL,
     val intradaySearchQuery: String = "",
@@ -156,6 +169,11 @@ data class IpoPulseUiState(
     val isRefreshingPenny: Boolean = false,
     val pennyStocks: List<PennyStockOpportunity> = emptyList(),
     val selectedPennyFilter: PennyStockFilter = PennyStockFilter.UNDER_20,
+    // User-Added Custom Stocks & Predictions state
+    val savedStockEntries: List<SavedStockEntry> = emptyList(),
+    val myStockAnalyses: List<MySavedStockAnalysis> = emptyList(),
+    val myStocksState: MyStocksLoadState = MyStocksLoadState.Empty,
+    val isRefreshingMyStocks: Boolean = false,
     val stockSearchQuery: String = "",
     val stockSearchResults: List<StockSearchResult> = emptyList(),
     val isSearchingStocks: Boolean = false,
@@ -411,6 +429,28 @@ class IpoPulseViewModel(
                 _uiState.update { it.copy(savedStrategyPlans = plans) }
             }
         }
+        viewModelScope.launch {
+            repository.savedStocksFlow.collect { entries ->
+                val prevSymbols = _uiState.value.savedStockEntries.map { it.yahooSymbol.uppercase() }
+                val newSymbols = entries.map { it.yahooSymbol.uppercase() }
+                _uiState.update { state ->
+                    val kept = state.myStockAnalyses.filter { item ->
+                        entries.any {
+                            it.yahooSymbol.equals(item.entry.yahooSymbol, ignoreCase = true) ||
+                                it.shortSymbol.equals(item.longTerm.symbol, ignoreCase = true)
+                        }
+                    }
+                    state.copy(
+                        savedStockEntries = entries,
+                        myStockAnalyses = kept,
+                        myStocksState = if (entries.isEmpty()) MyStocksLoadState.Empty else state.myStocksState
+                    )
+                }
+                if (entries.isNotEmpty() && (prevSymbols != newSymbols || _uiState.value.myStockAnalyses.isEmpty())) {
+                    refreshMyStocks(entries = entries)
+                }
+            }
+        }
     }
 
     private fun loadInitialAndPoll() {
@@ -595,6 +635,138 @@ class IpoPulseViewModel(
         refreshLongTermScanner(isManual = isManual)
         refreshUnder50Scanner(isManual = isManual)
         refreshPennyBoomScanner(isManual = isManual)
+        val saved = _uiState.value.savedStockEntries
+        if (saved.isNotEmpty()) {
+            refreshMyStocks(entries = saved)
+        }
+    }
+
+    fun refreshMyStocks(entries: List<SavedStockEntry> = _uiState.value.savedStockEntries) {
+        if (entries.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isRefreshingMyStocks = false,
+                    myStockAnalyses = emptyList(),
+                    myStocksState = MyStocksLoadState.Empty
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    isRefreshingMyStocks = true,
+                    myStocksState = if (state.myStockAnalyses.isEmpty()) MyStocksLoadState.Loading else state.myStocksState
+                )
+            }
+            repository.analyzeSavedStocks(entries)
+                .onSuccess { list ->
+                    val now = System.currentTimeMillis()
+                    _uiState.update { state ->
+                        state.copy(
+                            isRefreshingMyStocks = false,
+                            myStockAnalyses = list,
+                            myStocksState = MyStocksLoadState.Ready(
+                                fetchedAtMillis = now,
+                                warningBanner = null
+                            )
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        if (state.myStockAnalyses.isNotEmpty()) {
+                            val current = state.myStocksState as? MyStocksLoadState.Ready
+                            state.copy(
+                                isRefreshingMyStocks = false,
+                                myStocksState = MyStocksLoadState.Ready(
+                                    fetchedAtMillis = current?.fetchedAtMillis ?: System.currentTimeMillis(),
+                                    warningBanner = "Could not refresh some saved stocks — showing last predictions."
+                                )
+                            )
+                        } else {
+                            state.copy(
+                                isRefreshingMyStocks = false,
+                                myStocksState = MyStocksLoadState.Error(
+                                    message = err.message ?: "Unable to fetch predictions for your stocks."
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun addSearchResultToMyStocks(result: StockSearchResult) {
+        clearStockSearch()
+        val entry = SavedStockEntry(
+            yahooSymbol = result.yahooSymbol,
+            shortSymbol = result.shortSymbol,
+            companyName = result.companyName,
+            sectorOrTag = result.sectorOrType
+        )
+        addSavedStockEntry(entry, switchToMyStocks = true)
+    }
+
+    fun addDirectStockToMyStocks() {
+        val raw = _uiState.value.stockSearchQuery.trim()
+        if (raw.isBlank()) return
+        val firstMatch = _uiState.value.stockSearchResults.firstOrNull()
+        if (firstMatch != null) {
+            addSearchResultToMyStocks(firstMatch)
+        } else {
+            val clean = raw.uppercase(java.util.Locale.US).replace(" ", "")
+            val yahoo = if (clean.contains(".") || clean.startsWith("^")) clean else "$clean.NS"
+            clearStockSearch()
+            addSavedStockEntry(
+                entry = SavedStockEntry(
+                    yahooSymbol = yahoo,
+                    shortSymbol = clean.substringBefore("."),
+                    companyName = clean.substringBefore("."),
+                    sectorOrTag = "Custom Stock"
+                ),
+                switchToMyStocks = true
+            )
+        }
+    }
+
+    fun addSavedStockEntry(entry: SavedStockEntry, switchToMyStocks: Boolean = false) {
+        if (switchToMyStocks) {
+            _uiState.update { it.copy(selectedIntradaySubTab = IntradaySubTab.MY_STOCKS) }
+        }
+        viewModelScope.launch {
+            repository.addSavedStock(entry)
+        }
+    }
+
+    fun removeSavedStock(yahooSymbol: String) {
+        viewModelScope.launch {
+            repository.removeSavedStock(yahooSymbol)
+        }
+    }
+
+    fun toggleSavedStockFromReport(report: DualHorizonStockReport) {
+        val existing = _uiState.value.savedStockEntries.firstOrNull {
+            it.yahooSymbol.equals(report.yahooSymbol, ignoreCase = true) ||
+                it.shortSymbol.equals(report.symbol, ignoreCase = true)
+        }
+        if (existing != null) {
+            removeSavedStock(existing.yahooSymbol)
+        } else {
+            addSavedStockEntry(
+                entry = SavedStockEntry(
+                    yahooSymbol = report.yahooSymbol,
+                    shortSymbol = report.symbol,
+                    companyName = report.displayName,
+                    sectorOrTag = report.sectorOrTag
+                ),
+                switchToMyStocks = false
+            )
+        }
+    }
+
+    fun openMyStockDeepDive(item: MySavedStockAnalysis) {
+        openLongTermDeepDive(item.longTerm)
     }
 
     fun refreshPennyBoomScanner(isManual: Boolean = true) {

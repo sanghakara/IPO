@@ -3,13 +3,16 @@ package com.example.data
 import com.example.domain.IntradayTechnicalEngine
 import com.example.domain.LongTermStockEngine
 import com.example.domain.PennyStockBoomEngine
+import com.example.domain.StockPredictionEngine
 import com.example.domain.Under50BreakoutEngine
 import com.example.model.DailyCandle
 import com.example.model.DualHorizonStockReport
 import com.example.model.IntradayAssetAnalysis
 import com.example.model.IntradayCandle
 import com.example.model.LongTermStockAnalysis
+import com.example.model.MySavedStockAnalysis
 import com.example.model.PennyStockOpportunity
+import com.example.model.SavedStockEntry
 import com.example.model.StockSearchResult
 import com.example.model.Under50StockOpportunity
 import kotlinx.coroutines.Dispatchers
@@ -390,6 +393,60 @@ class LongTermStockDataSource(
                 Result.failure(t)
             }
         }
+
+    suspend fun fetchSavedStockAnalyses(
+        entries: List<SavedStockEntry>
+    ): Result<List<MySavedStockAnalysis>> = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext Result.success(emptyList())
+        try {
+            val semaphore = Semaphore(6)
+            coroutineScope {
+                val jobs = entries.map { entry ->
+                    async {
+                        semaphore.withPermit {
+                            val candidates = resolveSymbolCandidates(entry.yahooSymbol)
+                            var analyzed: LongTermStockAnalysis? = null
+                            for (candidate in candidates) {
+                                val res = fetchLongTermAnalysis(
+                                    yahooSymbol = candidate,
+                                    shortSymbol = entry.shortSymbol,
+                                    displayName = entry.companyName,
+                                    sectorOrTag = entry.sectorOrTag
+                                )
+                                if (res != null) {
+                                    analyzed = res
+                                    break
+                                }
+                            }
+                            analyzed?.let { lt ->
+                                MySavedStockAnalysis(
+                                    entry = entry.copy(
+                                        yahooSymbol = lt.yahooSymbol,
+                                        shortSymbol = lt.symbol,
+                                        companyName = lt.displayName
+                                    ),
+                                    longTerm = lt,
+                                    prediction = StockPredictionEngine.buildPrediction(lt)
+                                )
+                            }
+                        }
+                    }
+                }
+                val list = jobs.awaitAll().filterNotNull()
+                if (list.isEmpty()) {
+                    Result.failure(
+                        IllegalStateException("Unable to fetch live predictions for your saved stocks. Check your connection and retry.")
+                    )
+                } else {
+                    Result.success(list)
+                }
+            }
+        } catch (t: Throwable) {
+            Result.failure(
+                IllegalStateException(t.message ?: "Unable to analyze saved stocks right now.", t)
+            )
+        }
+    }
 
     suspend fun fetchDualHorizonReport(
         yahooSymbol: String,

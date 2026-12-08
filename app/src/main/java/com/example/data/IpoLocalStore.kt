@@ -15,6 +15,7 @@ import com.example.model.IpoFeedSnapshot
 import com.example.model.IpoItem
 import com.example.model.IpoStatus
 import com.example.model.ListingStance
+import com.example.model.SavedStockEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -34,6 +35,7 @@ class IpoLocalStore(private val context: Context) {
         val CACHED_SOURCE = stringPreferencesKey("cached_source")
         val DEFAULT_STCG_TAX = booleanPreferencesKey("default_stcg_tax")
         val STRATEGY_PLANS_JSON = stringPreferencesKey("strategy_plans_json")
+        val SAVED_STOCKS_JSON = stringPreferencesKey("saved_stocks_json")
     }
 
     val watchlistIdsFlow: Flow<Set<String>> = context.ipoPulseDataStore.data
@@ -44,6 +46,9 @@ class IpoLocalStore(private val context: Context) {
 
     val strategyPlansFlow: Flow<Map<String, CustomIpoStrategyPlan>> = context.ipoPulseDataStore.data
         .map { prefs -> parseStrategyPlans(prefs[Keys.STRATEGY_PLANS_JSON]) }
+
+    val savedStocksFlow: Flow<List<SavedStockEntry>> = context.ipoPulseDataStore.data
+        .map { prefs -> parseSavedStocks(prefs[Keys.SAVED_STOCKS_JSON]) }
 
     suspend fun toggleWatchlist(ipoId: String) {
         context.ipoPulseDataStore.edit { prefs ->
@@ -72,6 +77,62 @@ class IpoLocalStore(private val context: Context) {
             existing.remove(ipoId)
             prefs[Keys.STRATEGY_PLANS_JSON] = serializeStrategyPlans(existing)
         }
+    }
+
+    suspend fun addSavedStock(entry: SavedStockEntry) {
+        context.ipoPulseDataStore.edit { prefs ->
+            val current = parseSavedStocks(prefs[Keys.SAVED_STOCKS_JSON]).toMutableList()
+            val normalizedKey = entry.yahooSymbol.uppercase()
+            current.removeAll { it.yahooSymbol.equals(normalizedKey, ignoreCase = true) }
+            current.add(0, entry.copy(addedAtMillis = System.currentTimeMillis()))
+            prefs[Keys.SAVED_STOCKS_JSON] = serializeSavedStocks(current.take(40))
+        }
+    }
+
+    suspend fun removeSavedStock(yahooSymbol: String) {
+        context.ipoPulseDataStore.edit { prefs ->
+            val current = parseSavedStocks(prefs[Keys.SAVED_STOCKS_JSON]).toMutableList()
+            current.removeAll { it.yahooSymbol.equals(yahooSymbol, ignoreCase = true) }
+            prefs[Keys.SAVED_STOCKS_JSON] = serializeSavedStocks(current)
+        }
+    }
+
+    private fun serializeSavedStocks(entries: List<SavedStockEntry>): String {
+        val arr = JSONArray()
+        entries.forEach { item ->
+            val obj = JSONObject().apply {
+                put("yahooSymbol", item.yahooSymbol)
+                put("shortSymbol", item.shortSymbol)
+                put("companyName", item.companyName)
+                put("sectorOrTag", item.sectorOrTag)
+                put("addedAtMillis", item.addedAtMillis)
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun parseSavedStocks(raw: String?): List<SavedStockEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val yahoo = o.optString("yahooSymbol").trim()
+                    if (yahoo.isBlank()) continue
+                    add(
+                        SavedStockEntry(
+                            yahooSymbol = yahoo,
+                            shortSymbol = o.optString("shortSymbol").ifBlank { yahoo.substringBefore(".") },
+                            companyName = o.optString("companyName").ifBlank { yahoo },
+                            sectorOrTag = o.optString("sectorOrTag").ifBlank { "Equity" },
+                            addedAtMillis = o.optLong("addedAtMillis", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun serializeStrategyPlans(plans: Map<String, CustomIpoStrategyPlan>): String {

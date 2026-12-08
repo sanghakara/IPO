@@ -277,4 +277,143 @@ class LongTermStockEngineTest {
         assertEquals(com.example.model.PennyBoomSignal.HIGH_RISK_AVOID, penny.signal)
         assertTrue("Expected low overall score, got ${penny.overallScore}", penny.overallScore < 45)
     }
+
+    @Test
+    fun stockPredictionEngineProducesInvestVerdictAndOrderedMultiHorizonForecasts() {
+        val candles = (0 until 400).map { i ->
+            val trend = 200.0 + i * 0.42
+            val pullback = if (i > 382) (i - 382) * 0.65 else 0.0
+            val close = trend - pullback
+            DailyCandle(
+                timestampEpochSec = 1_700_000_000L + i * 86_400L,
+                open = close - 1.0,
+                high = close + 2.5,
+                low = close - 2.2,
+                close = close,
+                volume = if (i % 3 != 0) 1_200_000L else 500_000L
+            )
+        }
+
+        val lt = LongTermStockEngine.analyzeStock(
+            yahooSymbol = "TATASTEEL.NS",
+            symbol = "TATASTEEL",
+            displayName = "Tata Steel",
+            sectorOrTag = "Metals",
+            lastPrice = candles.last().close,
+            previousClose = candles[candles.lastIndex - 1].close,
+            candles = candles
+        )
+        val pred = com.example.domain.StockPredictionEngine.buildPrediction(lt)
+
+        assertTrue("Expected positive invest decision, got ${pred.decision}", pred.decision.isPositive)
+        assertTrue("Expected 3M target > CMP", pred.target3Month > lt.lastPrice)
+        assertTrue("Expected 6M target >= 3M target", pred.target6Month >= pred.target3Month)
+        assertTrue("Expected 1Y target >= 6M target", pred.target1Year >= pred.target6Month)
+        assertTrue("Expected 2Y target >= 1Y target", pred.target2Year >= pred.target1Year)
+        assertTrue("Expected non-empty plain verdict", pred.plainVerdict.isNotBlank())
+    }
+
+    @Test
+    fun stockPredictionEngineFlagsDowntrendAsDoNotInvest() {
+        val candles = (0 until 320).map { i ->
+            val close = (500.0 - i * 0.85).coerceAtLeast(120.0)
+            DailyCandle(
+                timestampEpochSec = 1_700_000_000L + i * 86_400L,
+                open = close + 2.0,
+                high = close + 4.0,
+                low = close - 3.0,
+                close = close,
+                volume = 900_000L
+            )
+        }
+
+        val lt = LongTermStockEngine.analyzeStock(
+            yahooSymbol = "BEAR.NS",
+            symbol = "BEAR",
+            displayName = "Bearish Ltd",
+            sectorOrTag = "Industrial",
+            lastPrice = candles.last().close,
+            previousClose = candles[candles.lastIndex - 1].close,
+            candles = candles
+        )
+        val pred = com.example.domain.StockPredictionEngine.buildPrediction(lt)
+
+        assertEquals(com.example.model.InvestDecision.DO_NOT_INVEST, pred.decision)
+        assertTrue("Expected high avoid confidence", pred.confidencePercent >= 60)
+    }
+
+    @Test
+    fun proStrategyEngineProducesStage2BuyAndSellLaddersForInstitutionalLeader() {
+        val candles = (0 until 420).map { i ->
+            val trend = 500.0 + i * 0.90
+            val pullback = if (i > 402) (i - 402) * 1.2 else 0.0
+            val close = trend - pullback
+            val isUpDay = i % 3 != 0
+            DailyCandle(
+                timestampEpochSec = 1_700_000_000L + i * 86_400L,
+                open = close - 2.0,
+                high = close + 5.0,
+                low = close - 5.0,
+                close = close,
+                volume = if (isUpDay) 1_000_000L else 420_000L
+            )
+        }
+
+        val lt = LongTermStockEngine.analyzeStock(
+            yahooSymbol = "INFY.NS",
+            symbol = "INFY",
+            displayName = "Infosys Ltd",
+            sectorOrTag = "IT Services",
+            lastPrice = candles.last().close,
+            previousClose = candles[candles.lastIndex - 1].close,
+            candles = candles
+        )
+
+        val playbook = com.example.domain.ProStrategyEngine.buildPlaybook(lt)
+
+        assertEquals(com.example.model.MarketStage.STAGE_2_ADVANCING, playbook.stage)
+        assertFalse("Stage 2 leader should not avoid fresh buys", playbook.shouldAvoidFreshBuy)
+        assertTrue("Expected >= 4/5 strategies passed, got ${playbook.strategyPassCount}", playbook.strategyPassCount >= 4)
+        assertEquals(5, playbook.strategyChecks.size)
+        assertEquals(3, playbook.buyLadder.size)
+        assertEquals(100, playbook.buyLadder.sumOf { it.allocationPercent })
+        assertEquals(3, playbook.sellLadder.size)
+        assertEquals(100, playbook.sellLadder.sumOf { it.bookPercent })
+        assertTrue("Sell 1 must exceed CMP", playbook.sellLadder[0].targetPrice > lt.lastPrice)
+        assertTrue("Sell 2 must exceed Sell 1", playbook.sellLadder[1].targetPrice > playbook.sellLadder[0].targetPrice)
+        assertTrue("Sell 3 must exceed Sell 2", playbook.sellLadder[2].targetPrice > playbook.sellLadder[1].targetPrice)
+        assertTrue("Hard stop must be below CMP", playbook.hardStopLossPrice < lt.lastPrice)
+    }
+
+    @Test
+    fun proStrategyEngineFlagsStage4DowntrendAndAdvisesWaitingForReversal() {
+        val candles = (0 until 360).map { i ->
+            val close = (1000.0 - i * 1.45).coerceAtLeast(240.0)
+            DailyCandle(
+                timestampEpochSec = 1_700_000_000L + i * 86_400L,
+                open = close + 3.0,
+                high = close + 6.0,
+                low = close - 5.0,
+                close = close,
+                volume = if (i % 2 == 0) 1_150_000L else 400_000L
+            )
+        }
+
+        val lt = LongTermStockEngine.analyzeStock(
+            yahooSymbol = "DOWN.NS",
+            symbol = "DOWN",
+            displayName = "Downtrend Corp",
+            sectorOrTag = "Metals",
+            lastPrice = candles.last().close,
+            previousClose = candles[candles.lastIndex - 1].close,
+            candles = candles
+        )
+
+        val playbook = com.example.domain.ProStrategyEngine.buildPlaybook(lt)
+
+        assertEquals(com.example.model.MarketStage.STAGE_4_DECLINING, playbook.stage)
+        assertTrue("Stage 4 downtrend must advise avoiding fresh buys", playbook.shouldAvoidFreshBuy)
+        assertTrue("Expected <= 2 strategies passed, got ${playbook.strategyPassCount}", playbook.strategyPassCount <= 2)
+        assertTrue("Reversal trigger must be above CMP", playbook.reversalTriggerPrice > lt.lastPrice)
+    }
 }
