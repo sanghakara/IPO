@@ -134,6 +134,17 @@ fun MarketFeedScreen(
                     )
                 }
 
+                // Compact Live Market / VIX / Geopolitical Pulse Strip
+                if (uiState.macroSnapshot != null || uiState.isRefreshingMacro) {
+                    item(key = "ipo_macro_geo_strip") {
+                        LiveMacroGeoStrip(
+                            macro = uiState.macroSnapshot,
+                            isLoading = uiState.isRefreshingMacro,
+                            onRefresh = onRefresh
+                        )
+                    }
+                }
+
                 // Offline / cache warning strip if applicable
                 val warning = (uiState.feedState as? FeedLoadState.Ready)?.warningBanner
                 if (warning != null) {
@@ -516,13 +527,13 @@ private fun LiveMarketHeroCard(
                         modifier = Modifier.weight(1f)
                     )
                     HeroMetricPill(
-                        label = "Top GMP",
-                        value = uiState.topGmpPercent?.let { Formatters.formatPercent(it) } ?: "—",
+                        label = "All Tracked",
+                        value = uiState.allIpos.size.toString(),
                         modifier = Modifier.weight(1f)
                     )
                     HeroMetricPill(
-                        label = "Avg Gain",
-                        value = uiState.averagePositiveGmpPercent?.let { Formatters.formatPercent(it) } ?: "—",
+                        label = "Top GMP",
+                        value = uiState.topGmpPercent?.let { Formatters.formatPercent(it) } ?: "—",
                         modifier = Modifier.weight(1f)
                     )
                 }

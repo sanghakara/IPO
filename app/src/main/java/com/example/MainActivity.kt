@@ -324,6 +324,7 @@ fun IpoPulseAppShell(
             IpoDetailSheet(
                 ipo = ipo,
                 isWatchlisted = ipo.id in uiState.watchlistIds,
+                macroSnapshot = uiState.macroSnapshot,
                 onDismiss = viewModel::dismissIpoDetail,
                 onToggleWatchlist = { viewModel.toggleWatchlist(ipo.id) },
                 onOpenInCalculator = { viewModel.loadIpoIntoCalculator(ipo) },
@@ -351,6 +352,7 @@ fun IpoPulseAppShell(
             StockDeepDiveSheet(
                 state = uiState.deepDiveState,
                 initialTab = uiState.deepDiveInitialTab,
+                macroSnapshot = uiState.macroSnapshot,
                 isSavedInMyStocks = isSavedInMyStocks,
                 onToggleSaveStock = viewModel::toggleSavedStockFromReport,
                 onDismiss = viewModel::dismissStockDeepDive,

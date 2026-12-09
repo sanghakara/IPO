@@ -59,10 +59,11 @@ data class IpoFeedSnapshot(
 )
 
 enum class IpoFilter(val label: String) {
-    ALL("All Unlisted"),
+    ALL("All IPOs"),
     OPEN("Open Now"),
     UPCOMING("Upcoming"),
-    PENDING_LISTING("Pending Listing"),
+    PENDING_LISTING("Allotment"),
+    LISTED("Listed"),
     MAINBOARD("Mainboard"),
     SME("SME"),
     HIGH_GMP("GMP ≥ 20%")

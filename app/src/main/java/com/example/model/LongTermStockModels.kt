@@ -108,5 +108,6 @@ data class DualHorizonStockReport(
     val sectorOrTag: String,
     val longTerm: LongTermStockAnalysis?,
     val intraday: IntradayAssetAnalysis?,
-    val fetchedAtMillis: Long
+    val fetchedAtMillis: Long,
+    val companyBackData: CompanyBackData? = null
 )

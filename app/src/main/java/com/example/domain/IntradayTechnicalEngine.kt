@@ -205,11 +205,12 @@ object IntradayTechnicalEngine {
             reasons.add("Volume surge detected (${formatOneDec(volSpike)}x session average), confirming institutional participation.")
         }
 
+        // Disciplined intraday filter: require at least 4/6 indicators aligned to avoid whipsaw calls in choppy markets
         val signal = when {
-            score >= 48 -> IntradaySignal.STRONG_BUY
-            score >= 18 -> IntradaySignal.BUY
-            score <= -48 -> IntradaySignal.STRONG_SELL
-            score <= -18 -> IntradaySignal.SELL
+            score >= 52 && bullishCount >= 5 -> IntradaySignal.STRONG_BUY
+            score >= 28 && bullishCount >= 4 -> IntradaySignal.BUY
+            score <= -52 && bearishCount >= 5 -> IntradaySignal.STRONG_SELL
+            score <= -28 && bearishCount >= 4 -> IntradaySignal.SELL
             else -> IntradaySignal.NEUTRAL
         }
 

@@ -5,6 +5,7 @@ import com.example.model.DualHorizonStockReport
 import com.example.model.IntradayMarketSnapshot
 import com.example.model.IpoFeedSnapshot
 import com.example.model.LongTermStockAnalysis
+import com.example.model.MacroGeopoliticalSnapshot
 import com.example.model.MySavedStockAnalysis
 import com.example.model.PennyStockOpportunity
 import com.example.model.SavedStockEntry
@@ -16,7 +17,8 @@ class IpoRepository(
     private val remoteDataSource: IpoGmpRemoteDataSource,
     private val localStore: IpoLocalStore,
     private val intradayDataSource: IntradayMarketDataSource = IntradayMarketDataSource(),
-    private val longTermDataSource: LongTermStockDataSource = LongTermStockDataSource()
+    private val longTermDataSource: LongTermStockDataSource = LongTermStockDataSource(),
+    private val macroDataSource: MacroAndCompanyDataSource = MacroAndCompanyDataSource()
 ) {
     val watchlistIdsFlow: Flow<Set<String>> = localStore.watchlistIdsFlow
     val defaultStcgTaxFlow: Flow<Boolean> = localStore.defaultStcgTaxFlow
@@ -35,6 +37,10 @@ class IpoRepository(
 
     suspend fun refreshIntradayDesk(): Result<IntradayMarketSnapshot> {
         return intradayDataSource.fetchIntradaySnapshot()
+    }
+
+    suspend fun refreshMacroIntelligence(): Result<MacroGeopoliticalSnapshot> {
+        return macroDataSource.fetchMacroGeopoliticalSnapshot()
     }
 
     suspend fun refreshLongTermScanner(): Result<List<LongTermStockAnalysis>> {

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,16 +13,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,17 +29,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.ProStrategyEngine
 import com.example.model.BuyTranchePoint
+import com.example.model.CompanyBackData
 import com.example.model.LongTermStockAnalysis
+import com.example.model.MacroGeopoliticalSnapshot
 import com.example.model.MarketStage
 import com.example.model.SellTargetPoint
 import com.example.model.StrategyCheckStatus
@@ -75,14 +80,23 @@ fun MarketStageBadge(
     }
 }
 
+/**
+ * Clean, calm, single-source-of-truth Buy / Sell / Stop-Loss playbook with an optional
+ * expandable 5-Rule Strategy Breakdown so the main view stays effortless to read.
+ */
 @Composable
 fun ProStrategyPlaybookSection(
     stock: LongTermStockAnalysis,
+    macro: MacroGeopoliticalSnapshot? = null,
+    backData: CompanyBackData? = null,
     modifier: Modifier = Modifier
 ) {
     val financeColors = LocalFinanceColors.current
-    val playbook = remember(stock) { ProStrategyEngine.buildPlaybook(stock) }
+    val playbook = remember(stock, macro, backData) {
+        ProStrategyEngine.buildPlaybook(stock = stock, macro = macro, backData = backData)
+    }
     val currency = stock.currencySymbol
+    var showChecklist by remember(stock.yahooSymbol) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -90,109 +104,7 @@ fun ProStrategyPlaybookSection(
             .testTag("pro_strategy_playbook"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Pro Strategy Header & Weinstein Stage Card
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, financeColors.cardBorder)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AccountBalance,
-                            contentDescription = "Pro strategy playbook",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "PRO STRATEGY PLAYBOOK",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    MarketStageBadge(stage = playbook.stage)
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = playbook.proGradeLabel,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = playbook.stage.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    val scoreBg = when {
-                        playbook.strategyPassCount >= 4 -> financeColors.gainContainer
-                        playbook.strategyPassCount >= 2 -> financeColors.amberContainer
-                        else -> financeColors.lossContainer
-                    }
-                    val scoreFg = when {
-                        playbook.strategyPassCount >= 4 -> financeColors.onGainContainer
-                        playbook.strategyPassCount >= 2 -> financeColors.onAmberContainer
-                        else -> financeColors.onLossContainer
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = scoreBg
-                    ) {
-                        Text(
-                            text = "${playbook.strategyPassCount}/${playbook.totalStrategies} PASSED",
-                            style = MonoStyles.SmallFigure,
-                            fontWeight = FontWeight.Bold,
-                            color = scoreFg,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (playbook.shouldAvoidFreshBuy) {
-                        financeColors.lossContainer.copy(alpha = 0.65f)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    }
-                ) {
-                    Text(
-                        text = playbook.bestActionHeadline,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (playbook.shouldAvoidFreshBuy) {
-                            financeColors.onLossContainer
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        },
-                        modifier = Modifier.padding(11.dp)
-                    )
-                }
-            }
-        }
-
-        // 2. Exact Buy Ladder ("Where to Invest — 3-Tranche Entry Plan")
+        // Card A: Exact Buy & Sell Action Plan (Unified — zero conflicting prices)
         Surface(
             modifier = Modifier.testTag("pro_buy_ladder_card"),
             shape = RoundedCornerShape(14.dp),
@@ -203,38 +115,33 @@ fun ProStrategyPlaybookSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Buy Section Header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (playbook.shouldAvoidFreshBuy) {
-                                Icons.Rounded.WarningAmber
-                            } else {
-                                Icons.AutoMirrored.Rounded.TrendingUp
-                            },
-                            contentDescription = "Buy entry ladder",
-                            tint = if (playbook.shouldAvoidFreshBuy) financeColors.loss else financeColors.gain,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (playbook.shouldAvoidFreshBuy) {
-                                "REVERSAL BUY TRIGGERS (WAIT NOW)"
-                            } else {
-                                "WHERE TO INVEST · 3-TRANCHE PLAN"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    Icon(
+                        imageVector = if (playbook.shouldAvoidFreshBuy) {
+                            Icons.Rounded.WarningAmber
+                        } else {
+                            Icons.AutoMirrored.Rounded.TrendingUp
+                        },
+                        contentDescription = "Where to buy",
+                        tint = if (playbook.shouldAvoidFreshBuy) financeColors.loss else financeColors.gain,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (playbook.shouldAvoidFreshBuy) {
+                            "WAIT TO BUY · REVERSAL LEVELS"
+                        } else {
+                            "WHERE TO BUY (3 STEPS)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
 
                 playbook.buyLadder.forEachIndexed { idx, tranche ->
@@ -248,7 +155,7 @@ fun ProStrategyPlaybookSection(
                     }
                 }
 
-                // Key Institutional Support Levels (50 DMA / 200 DMA / Fib 38.2% / Fib 50%)
+                // Compact Key Support Reference Strip
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
@@ -256,7 +163,7 @@ fun ProStrategyPlaybookSection(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         SupportLevelPill(
@@ -281,34 +188,22 @@ fun ProStrategyPlaybookSection(
                         )
                     }
                 }
-            }
-        }
 
-        // 3. Exact Sell & Profit-Booking Ladder ("Where to Sell & Protect Capital")
-        Surface(
-            modifier = Modifier.testTag("pro_sell_ladder_card"),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, financeColors.cardBorder)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+                HorizontalDivider(color = financeColors.cardBorder)
+
+                // Sell & Exit Section Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Flag,
-                        contentDescription = "Sell targets and exit plan",
+                        contentDescription = "Where to sell",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "WHERE TO SELL · PROFIT & EXIT PLAN",
+                        text = "WHERE TO SELL & BOOK PROFIT",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -325,37 +220,12 @@ fun ProStrategyPlaybookSection(
                     }
                 }
 
-                // Trailing Stop Discipline
+                // Hard Stop-Loss Box
                 Surface(
+                    modifier = Modifier.testTag("pro_sell_ladder_card"),
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Timeline,
-                            contentDescription = "Trailing stop rule",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Text(
-                            text = playbook.trailingStopRule,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                // Hard Stop-Loss / Exit Box
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = financeColors.lossContainer.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, financeColors.loss.copy(alpha = 0.45f))
+                    color = financeColors.lossContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, financeColors.loss.copy(alpha = 0.4f))
                 ) {
                     Row(
                         modifier = Modifier
@@ -371,19 +241,19 @@ fun ProStrategyPlaybookSection(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Shield,
-                                contentDescription = "Hard stop loss",
+                                contentDescription = "Stop loss",
                                 tint = financeColors.loss,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                             Column {
                                 Text(
-                                    text = "HARD EXIT / STOP-LOSS",
+                                    text = "STOP-LOSS (EXIT RULE)",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = financeColors.onLossContainer
                                 )
                                 Text(
-                                    text = "Exit 100% if daily close breaks below",
+                                    text = "Exit only on confirmed close below",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = financeColors.onLossContainer
                                 )
@@ -408,7 +278,16 @@ fun ProStrategyPlaybookSection(
             }
         }
 
-        // 4. 5 Proven Institutional Strategies Scorecard
+        // Card B: 5-Pillar Live Target Calibration (Live Trend + Company Back Data + VIX + Macro + Geopolitics)
+        playbook.fivePillarReport?.let { fivePillar ->
+            FivePillarBreakdownCard(
+                report = fivePillar,
+                title = "5-Pillar Live Target Intelligence",
+                initiallyExpanded = false
+            )
+        }
+
+        // Card C: Collapsible 5-Strategy Checklist (clean by default, 1 tap to inspect proof)
         Surface(
             modifier = Modifier.testTag("pro_strategies_scorecard"),
             shape = RoundedCornerShape(14.dp),
@@ -416,51 +295,79 @@ fun ProStrategyPlaybookSection(
             border = BorderStroke(1.dp, financeColors.cardBorder)
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "5 PROVEN STRATEGIES SCORECARD",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                playbook.strategyChecks.forEachIndexed { idx, check ->
-                    StrategyChecklistRow(item = check)
-                    if (idx < playbook.strategyChecks.lastIndex) {
-                        HorizontalDivider(color = financeColors.cardBorder)
-                    }
-                }
-
-                HorizontalDivider(color = financeColors.cardBorder)
-
-                // Position Sizing & Compliance Footer
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showChecklist = !showChecklist }
+                        .padding(horizontal = 14.dp, vertical = 13.dp)
+                        .testTag("toggle_strategy_checklist"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = "Risk management info",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = playbook.riskManagementRule,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
+                            text = "Why This Verdict? (${playbook.strategyPassCount}/${playbook.totalStrategies} Rules Passed)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Quantitative strategy model derived from live 2-year OHLCV market data for educational research only — not guaranteed returns or SEBI-registered investment advice.",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Tap to inspect Weinstein, Minervini, Volume & Risk checks",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                    Icon(
+                        imageVector = if (showChecklist) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showChecklist) "Hide details" else "Show details",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                AnimatedVisibility(visible = showChecklist) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HorizontalDivider(color = financeColors.cardBorder)
+
+                        playbook.strategyChecks.forEachIndexed { idx, check ->
+                            StrategyChecklistRow(item = check)
+                            if (idx < playbook.strategyChecks.lastIndex) {
+                                HorizontalDivider(color = financeColors.cardBorder)
+                            }
+                        }
+
+                        HorizontalDivider(color = financeColors.cardBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = "Risk note",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = playbook.trailingStopRule,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Quantitative technical framework from live 2Y market history for educational research only — not guaranteed returns or SEBI-registered advice.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -478,7 +385,7 @@ private fun BuyTrancheRow(
     val accentBg = if (isCaution) financeColors.amberContainer else financeColors.gainContainer
     val accentFg = if (isCaution) financeColors.onAmberContainer else financeColors.onGainContainer
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -531,7 +438,7 @@ private fun SellTargetRow(
     currency: String
 ) {
     val financeColors = LocalFinanceColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -634,7 +541,7 @@ private fun StrategyChecklistRow(
         )
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -649,11 +556,11 @@ private fun StrategyChecklistRow(
                     imageVector = icon,
                     contentDescription = item.status.label,
                     tint = fg,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 Text(
                     text = item.strategyName,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,

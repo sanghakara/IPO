@@ -22,6 +22,7 @@ import com.example.model.ListingStance
 import com.example.model.LongTermFilter
 import com.example.model.LongTermStockAnalysis
 import com.example.model.LongTermVerdict
+import com.example.model.MacroGeopoliticalSnapshot
 import com.example.model.MarketNewsItem
 import com.example.model.MySavedStockAnalysis
 import com.example.model.NewsFilter
@@ -178,7 +179,10 @@ data class IpoPulseUiState(
     val stockSearchResults: List<StockSearchResult> = emptyList(),
     val isSearchingStocks: Boolean = false,
     val deepDiveState: StockDeepDiveState = StockDeepDiveState.Hidden,
-    val deepDiveInitialTab: DeepDiveHorizonTab = DeepDiveHorizonTab.LONG_TERM_1_2Y
+    val deepDiveInitialTab: DeepDiveHorizonTab = DeepDiveHorizonTab.LONG_TERM_1_2Y,
+    // Live Macro, Crowd Psychology & Geopolitical Risk state
+    val macroSnapshot: MacroGeopoliticalSnapshot? = null,
+    val isRefreshingMacro: Boolean = false
 ) {
     val activeUnlistedIpos: List<IpoItem>
         get() = allIpos.filter { it.status != IpoStatus.LISTED }
@@ -186,12 +190,13 @@ data class IpoPulseUiState(
     val filteredIpos: List<IpoItem>
         get() {
             val query = searchQuery.trim()
-            val base = activeUnlistedIpos.filter { ipo ->
+            val base = allIpos.filter { ipo ->
                 val matchesFilter = when (selectedFilter) {
                     IpoFilter.ALL -> true
                     IpoFilter.OPEN -> ipo.status == IpoStatus.OPEN
                     IpoFilter.UPCOMING -> ipo.status == IpoStatus.UPCOMING
                     IpoFilter.PENDING_LISTING -> ipo.status == IpoStatus.CLOSED
+                    IpoFilter.LISTED -> ipo.status == IpoStatus.LISTED
                     IpoFilter.MAINBOARD -> ipo.board == IpoBoard.MAINBOARD
                     IpoFilter.SME -> ipo.board == IpoBoard.SME
                     IpoFilter.HIGH_GMP -> ipo.gmpPercent >= 20.0
@@ -394,6 +399,7 @@ class IpoPulseViewModel(
     private var lastLongTermFetchMillis: Long = 0L
     private var lastUnder50FetchMillis: Long = 0L
     private var lastPennyFetchMillis: Long = 0L
+    private var lastMacroFetchMillis: Long = 0L
     private var stockSearchJob: Job? = null
     private var lastDeepDiveRequest: Triple<String, String, String>? = null
     private var lastDeepDiveSector: String = "Equity"
@@ -402,6 +408,7 @@ class IpoPulseViewModel(
         observePreferences()
         loadInitialAndPoll()
         loadIntradayAndPoll()
+        refreshMacroIntelligence(isManual = false)
         refreshLongTermScanner(isManual = false)
         refreshUnder50Scanner(isManual = false)
         refreshPennyBoomScanner(isManual = false)
@@ -480,6 +487,7 @@ class IpoPulseViewModel(
     }
 
     fun refreshLiveFeed(isManual: Boolean = true) {
+        refreshMacroIntelligence(isManual = isManual)
         viewModelScope.launch {
             _uiState.update { state ->
                 state.copy(
@@ -630,7 +638,31 @@ class IpoPulseViewModel(
         }
     }
 
+    fun refreshMacroIntelligence(isManual: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!isManual && lastMacroFetchMillis > 0L && now - lastMacroFetchMillis < 120_000L) {
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingMacro = true) }
+            repository.refreshMacroIntelligence()
+                .onSuccess { snapshot ->
+                    lastMacroFetchMillis = snapshot.fetchedAtMillis
+                    _uiState.update { state ->
+                        state.copy(
+                            macroSnapshot = snapshot,
+                            isRefreshingMacro = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isRefreshingMacro = false) }
+                }
+        }
+    }
+
     fun refreshMarketAnalyzer(isManual: Boolean = true) {
+        refreshMacroIntelligence(isManual = isManual)
         refreshIntradayDesk(isManual = isManual)
         refreshLongTermScanner(isManual = isManual)
         refreshUnder50Scanner(isManual = isManual)

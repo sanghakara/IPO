@@ -5,6 +5,8 @@ import com.example.model.IpoFeedSnapshot
 import com.example.model.IpoItem
 import com.example.model.IpoStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -33,42 +35,65 @@ class IpoGmpRemoteDataSource(
         "jul" to 7, "aug" to 8, "sep" to 9, "sept" to 9, "oct" to 10, "nov" to 11, "dec" to 12
     )
 
+    /**
+     * Fetches ALL live Indian Mainboard & SME IPOs concurrently from multiple independent
+     * live trackers (InvestorGain full-FY + monthly, GMPToday, IPOWatch), merges & deduplicates
+     * them so no Open, Upcoming, Closed/Allotment, or Recently Listed IPO is missed.
+     */
     suspend fun fetchLiveIpoGmp(): Result<IpoFeedSnapshot> = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>()
+        val sourceBuckets = mutableListOf<Pair<String, List<IpoItem>>>()
 
-        // Source 1: InvestorGain live GMP report JSON endpoint
-        runCatching { fetchFromInvestorGain() }
-            .onSuccess { snapshot ->
-                if (snapshot.ipos.isNotEmpty()) return@withContext Result.success(snapshot)
-            }
-            .onFailure { errors.add("InvestorGain: ${it.message}") }
+        coroutineScope {
+            val igCurrentJob = async { runCatching { fetchFromInvestorGain(allMonths = false) } }
+            val igFullFyJob = async { runCatching { fetchFromInvestorGain(allMonths = true) } }
+            val gmpTodayJob = async { runCatching { fetchFromGmpToday() } }
+            val ipoWatchJob = async { runCatching { fetchFromIpoWatchHtml() } }
 
-        // Source 2: GMPToday open JSON feed (CC-BY-4.0)
-        runCatching { fetchFromGmpToday() }
-            .onSuccess { snapshot ->
-                if (snapshot.ipos.isNotEmpty()) return@withContext Result.success(snapshot)
-            }
-            .onFailure { errors.add("GMPToday: ${it.message}") }
+            igFullFyJob.await()
+                .onSuccess { if (it.isNotEmpty()) sourceBuckets.add("InvestorGain" to it) }
+                .onFailure { errors.add("InvestorGain-FY: ${it.message}") }
 
-        // Source 3: IPOWatch live GMP table fallback
-        runCatching { fetchFromIpoWatchHtml() }
-            .onSuccess { snapshot ->
-                if (snapshot.ipos.isNotEmpty()) return@withContext Result.success(snapshot)
-            }
-            .onFailure { errors.add("IPOWatch: ${it.message}") }
+            igCurrentJob.await()
+                .onSuccess { if (it.isNotEmpty()) sourceBuckets.add("InvestorGain" to it) }
+                .onFailure { errors.add("InvestorGain: ${it.message}") }
 
-        Result.failure(
-            IOException(
-                "Unable to reach live IPO GMP feeds. Check your internet connection and retry. (${errors.joinToString("; ")})"
+            gmpTodayJob.await()
+                .onSuccess { if (it.isNotEmpty()) sourceBuckets.add("GMPToday" to it) }
+                .onFailure { errors.add("GMPToday: ${it.message}") }
+
+            ipoWatchJob.await()
+                .onSuccess { if (it.isNotEmpty()) sourceBuckets.add("IPOWatch" to it) }
+                .onFailure { errors.add("IPOWatch: ${it.message}") }
+        }
+
+        if (sourceBuckets.isEmpty()) {
+            return@withContext Result.failure(
+                IOException(
+                    "Unable to reach live IPO GMP feeds. Check your internet connection and retry. (${errors.joinToString("; ")})"
+                )
+            )
+        }
+
+        val merged = mergeAndDeduplicateIpos(sourceBuckets.map { it.second })
+        val activeSources = sourceBuckets.map { it.first }.distinct().joinToString(" + ")
+
+        Result.success(
+            IpoFeedSnapshot(
+                ipos = merged,
+                fetchedAtMillis = System.currentTimeMillis(),
+                sourceName = "$activeSources Live",
+                isFromCache = false,
+                totalTrackedCount = merged.size
             )
         )
     }
 
-    private fun fetchFromInvestorGain(): IpoFeedSnapshot {
+    private fun fetchFromInvestorGain(allMonths: Boolean): List<IpoItem> {
         val cal = Calendar.getInstance()
-        val month = cal.get(Calendar.MONTH) + 1
+        val month = if (allMonths) 0 else (cal.get(Calendar.MONTH) + 1)
         val year = cal.get(Calendar.YEAR)
-        val fyStart = if (month >= 4) year else year - 1
+        val fyStart = if ((cal.get(Calendar.MONTH) + 1) >= 4) year else year - 1
         val fyEndShort = (fyStart + 1) % 100
         val fy = String.format(Locale.US, "%d-%02d", fyStart, fyEndShort)
         val cacheBuster = System.currentTimeMillis() / 60_000L
@@ -83,14 +108,7 @@ class IpoGmpRemoteDataSource(
         val table = root.optJSONArray("reportTableData")
             ?: throw IOException("Missing reportTableData")
 
-        val items = parseInvestorGainRows(table)
-        return IpoFeedSnapshot(
-            ipos = items,
-            fetchedAtMillis = System.currentTimeMillis(),
-            sourceName = "InvestorGain Live",
-            isFromCache = false,
-            totalTrackedCount = items.size
-        )
+        return parseInvestorGainRows(table)
     }
 
     internal fun parseInvestorGainRows(
@@ -143,8 +161,7 @@ class IpoGmpRemoteDataSource(
             val combinedStatusSignal = listOf(
                 fullNameHtml,
                 stripHtml(row.optString("Status")),
-                stripHtml(row.optString("~status")),
-                stripHtml(estListingRaw)
+                stripHtml(row.optString("~status"))
             ).joinToString(" ")
 
             val status = inferStatus(
@@ -155,8 +172,10 @@ class IpoGmpRemoteDataSource(
                 todayDayCode = todayDayCode
             )
 
-            // Exclude already-listed / old IPOs so only unlisted IPOs appear
-            if (status == IpoStatus.LISTED) continue
+            // Keep ALL Open, Upcoming, Closed/Allotment, and Recently Listed IPOs (last 45 days)
+            if (status == IpoStatus.LISTED && isOlderThanDays(listingDateForCheck.ifBlank { closeDateForCheck }, todayDayCode, 45)) {
+                continue
+            }
 
             val priceText = firstNonBlank(row.optString("Price"), row.optString("~Price"))
             val (priceMin, priceMax) = parsePriceBand(priceText)
@@ -195,11 +214,7 @@ class IpoGmpRemoteDataSource(
                 firstNonBlank(row.optString("GMP Updated"), row.optString("~GMP_Date"))
             ).ifBlank { null }
 
-            val id = firstNonBlank(
-                row.optString("~id"),
-                row.optString("~URLRewrite_Folder_Name"),
-                cleanName.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_")
-            )
+            val id = normalizeKey(cleanName)
 
             result.add(
                 IpoItem(
@@ -230,7 +245,7 @@ class IpoGmpRemoteDataSource(
         return result
     }
 
-    private fun fetchFromGmpToday(): IpoFeedSnapshot {
+    private fun fetchFromGmpToday(): List<IpoItem> {
         val body = executeGet(
             url = "https://gmptoday.in/api/gmp.json",
             referer = "https://gmptoday.in/"
@@ -244,14 +259,7 @@ class IpoGmpRemoteDataSource(
             .ifBlank { root.optString("generated_at") }
             .ifBlank { null }
 
-        val items = parseGmpTodayArray(iposArray, updatedAt)
-        return IpoFeedSnapshot(
-            ipos = items,
-            fetchedAtMillis = System.currentTimeMillis(),
-            sourceName = "GMPToday Live",
-            isFromCache = false,
-            totalTrackedCount = items.size
-        )
+        return parseGmpTodayArray(iposArray, updatedAt)
     }
 
     internal fun parseGmpTodayArray(
@@ -281,8 +289,9 @@ class IpoGmpRemoteDataSource(
                 todayDayCode = todayDayCode
             )
 
-            // Skip already-listed / historical IPOs
-            if (status == IpoStatus.LISTED) continue
+            if (status == IpoStatus.LISTED && isOlderThanDays(listingDate ?: closeDate, todayDayCode, 45)) {
+                continue
+            }
 
             val priceBand = obj.optString("price_band")
             val (parsedMin, parsedMax) = parsePriceBand(priceBand)
@@ -333,15 +342,10 @@ class IpoGmpRemoteDataSource(
 
             val confidence = firstNonBlank(obj.optString("confidence"), obj.optString("grade")).ifBlank { null }
             val issueSize = firstNonBlank(obj.optString("issue_size"), obj.optString("issue_size_cr")).ifBlank { null }
-            val id = firstNonBlank(
-                obj.optString("slug"),
-                obj.optString("id"),
-                name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_")
-            )
 
             items.add(
                 IpoItem(
-                    id = id,
+                    id = normalizeKey(name),
                     name = name,
                     board = board,
                     status = status,
@@ -368,19 +372,12 @@ class IpoGmpRemoteDataSource(
         return items
     }
 
-    private fun fetchFromIpoWatchHtml(): IpoFeedSnapshot {
+    private fun fetchFromIpoWatchHtml(): List<IpoItem> {
         val html = executeGet(
             url = "https://ipowatch.in/ipo-grey-market-premium-latest-ipo-gmp/",
             referer = "https://ipowatch.in/"
         )
-        val items = parseHtmlTableRows(html)
-        return IpoFeedSnapshot(
-            ipos = items,
-            fetchedAtMillis = System.currentTimeMillis(),
-            sourceName = "IPOWatch Live",
-            isFromCache = false,
-            totalTrackedCount = items.size
-        )
+        return parseHtmlTableRows(html)
     }
 
     internal fun parseHtmlTableRows(
@@ -397,14 +394,13 @@ class IpoGmpRemoteDataSource(
                 .toList()
             if (cells.size < 4) continue
 
-            val name = cells[0].trim()
-            if (name.isBlank() || (name.contains("IPO", ignoreCase = true) && cells[1].contains("Price", ignoreCase = true))) {
+            val name = cells[0]
+                .replace(Regex("\\s*(IPO|SME)\\s*$", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (name.isBlank() || (cells[0].contains("IPO", ignoreCase = true) && cells[1].contains("Price", ignoreCase = true))) {
                 continue
             }
             if (name.equals("Stock", ignoreCase = true) || name.equals("Company", ignoreCase = true)) continue
-            if (cells.any { it.contains("listed", ignoreCase = true) || it.contains("L@", ignoreCase = true) }) {
-                continue
-            }
 
             val dateCell = cells.getOrNull(1)?.takeIf { it.any(Char::isLetter) }
             val (openStr, closeStr) = splitDateRange(dateCell)
@@ -415,32 +411,33 @@ class IpoGmpRemoteDataSource(
                 listingDate = null,
                 todayDayCode = todayDayCode
             )
-            if (status == IpoStatus.LISTED) continue
+            if (status == IpoStatus.LISTED && isOlderThanDays(closeStr ?: openStr, todayDayCode, 45)) {
+                continue
+            }
 
             val priceCandidate = cells.drop(1).firstOrNull { it.contains("₹") || Regex("^\\d{2,5}").containsMatchIn(it) }
             val gmpCandidate = cells.drop(1).firstOrNull {
                 it != priceCandidate && (it.contains("₹") || it.contains("-") || Regex("^-?\\d+").containsMatchIn(it))
             }
-            val (_, priceMax) = parsePriceBand(priceCandidate ?: "")
-            if (priceMax <= 0.0) continue
+            val (priceMin, priceMax) = parsePriceBand(priceCandidate ?: "")
 
             val gmpVal = parseFirstSignedNumber(gmpCandidate ?: "") ?: 0.0
             val board = if (cells.any { it.contains("SME", ignoreCase = true) }) IpoBoard.SME else IpoBoard.MAINBOARD
             val lotSize = estimateDefaultLotSize(priceMax, board)
-            val pct = (gmpVal / priceMax) * 100.0
+            val pct = if (priceMax > 0.0) (gmpVal / priceMax) * 100.0 else 0.0
 
             items.add(
                 IpoItem(
-                    id = name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_"),
+                    id = normalizeKey(name),
                     name = name,
                     board = board,
                     status = status,
-                    priceMin = null,
+                    priceMin = priceMin,
                     priceMax = priceMax,
                     lotSize = lotSize,
                     gmp = gmpVal,
                     gmpPercent = pct,
-                    estimatedListingPrice = (priceMax + gmpVal).coerceAtLeast(0.0),
+                    estimatedListingPrice = if (priceMax > 0.0) (priceMax + gmpVal).coerceAtLeast(0.0) else 0.0,
                     subscriptionTotal = null,
                     issueSizeLabel = null,
                     openDate = openStr ?: dateCell,
@@ -454,9 +451,89 @@ class IpoGmpRemoteDataSource(
                     sourceName = "IPOWatch Live"
                 )
             )
-            if (items.size >= 40) break
+            if (items.size >= 120) break
         }
         return items
+    }
+
+    /**
+     * Merges IPOs from multiple live sources into a single deduplicated list, enriching
+     * missing fields (GMP, price band, lot size, subscription, dates) from whichever source has them.
+     */
+    internal fun mergeAndDeduplicateIpos(sources: List<List<IpoItem>>): List<IpoItem> {
+        val mergedByKey = LinkedHashMap<String, IpoItem>()
+        for (list in sources) {
+            for (item in list) {
+                val key = normalizeKey(item.name)
+                if (key.isBlank()) continue
+                val existing = mergedByKey[key]
+                if (existing == null) {
+                    mergedByKey[key] = item.copy(id = key)
+                } else {
+                    mergedByKey[key] = mergePair(existing, item, key)
+                }
+            }
+        }
+
+        // Keep ALL Open, Upcoming, Closed/Allotment IPOs, plus up to 35 most recent Listed IPOs
+        val all = mergedByKey.values.toList()
+        val active = all.filter { it.status != IpoStatus.LISTED }
+            .sortedWith(compareBy<IpoItem> { it.status.sortOrder }.thenByDescending { it.gmpPercent })
+        val recentListed = all.filter { it.status == IpoStatus.LISTED }
+            .sortedByDescending { it.gmpPercent }
+            .take(35)
+
+        return active + recentListed
+    }
+
+    private fun mergePair(primary: IpoItem, incoming: IpoItem, key: String): IpoItem {
+        val priceMax = if (primary.priceMax > 0.0) primary.priceMax else incoming.priceMax
+        val priceMin = primary.priceMin ?: incoming.priceMin
+        val gmp = if (primary.gmp != 0.0) primary.gmp else incoming.gmp
+        val gmpPct = when {
+            priceMax > 0.0 -> (gmp / priceMax) * 100.0
+            primary.gmpPercent != 0.0 -> primary.gmpPercent
+            else -> incoming.gmpPercent
+        }
+        val estListing = if (priceMax > 0.0) (priceMax + gmp).coerceAtLeast(0.0) else maxOf(primary.estimatedListingPrice, incoming.estimatedListingPrice)
+        // Prefer more specific active status over generic fallback
+        val bestStatus = if (primary.status.sortOrder <= incoming.status.sortOrder) primary.status else incoming.status
+
+        return primary.copy(
+            id = key,
+            status = bestStatus,
+            priceMin = priceMin,
+            priceMax = priceMax,
+            lotSize = if (primary.lotSize > 1) primary.lotSize else incoming.lotSize,
+            gmp = gmp,
+            gmpPercent = gmpPct,
+            estimatedListingPrice = estListing,
+            subscriptionTotal = primary.subscriptionTotal ?: incoming.subscriptionTotal,
+            issueSizeLabel = primary.issueSizeLabel ?: incoming.issueSizeLabel,
+            openDate = primary.openDate ?: incoming.openDate,
+            closeDate = primary.closeDate ?: incoming.closeDate,
+            allotmentDate = primary.allotmentDate ?: incoming.allotmentDate,
+            listingDate = primary.listingDate ?: incoming.listingDate,
+            gmpRangeLabel = primary.gmpRangeLabel ?: incoming.gmpRangeLabel,
+            confidenceLabel = primary.confidenceLabel ?: incoming.confidenceLabel,
+            ratingScore = maxOf(primary.ratingScore, incoming.ratingScore),
+            lastUpdatedLabel = primary.lastUpdatedLabel ?: incoming.lastUpdatedLabel
+        )
+    }
+
+    internal fun normalizeKey(name: String): String {
+        return name.lowercase(Locale.US)
+            .replace(Regex("\\b(ipo|sme|ltd|limited|india|private|pvt)\\b"), "")
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_') }
+    }
+
+    private fun isOlderThanDays(dateStr: String?, todayDayCode: Int, maxAgeDays: Int): Boolean {
+        val refYear = todayDayCode / 10_000
+        val refMonth = (todayDayCode % 10_000) / 100
+        val code = parseDateToDayCode(dateStr, refYear, refMonth) ?: return false
+        return daysBetween(code, todayDayCode) > maxAgeDays
     }
 
     private fun executeGet(url: String, referer: String): String {
@@ -530,8 +607,7 @@ class IpoGmpRemoteDataSource(
         // Explicit listed markers take highest priority (e.g. InvestorGain "L@145.50", "Listed")
         if (
             Regex("\\bl@\\s*\\d").containsMatchIn(text) ||
-            Regex("\\blisted\\b").containsMatchIn(text) ||
-            text.contains("listing gain")
+            Regex("\\blisted\\b").containsMatchIn(text)
         ) {
             return IpoStatus.LISTED
         }
@@ -547,11 +623,9 @@ class IpoGmpRemoteDataSource(
         if (openCode != null && closeCode != null) {
             if (todayDayCode < openCode) return IpoStatus.UPCOMING
             if (todayDayCode in openCode..closeCode) return IpoStatus.OPEN
-            // Today is after close date:
             if (listCode != null && listCode >= todayDayCode) {
-                return IpoStatus.CLOSED // Allotment / Pending Listing
+                return IpoStatus.CLOSED
             }
-            // If listing date is missing and close date was more than ~10 days ago, treat as already listed/old
             if (listCode == null && daysBetween(closeCode, todayDayCode) > 10) {
                 return IpoStatus.LISTED
             }
@@ -578,18 +652,11 @@ class IpoGmpRemoteDataSource(
         }
     }
 
-    /**
-     * Parses common Indian IPO date strings into a comparable YYYYMMDD integer:
-     * - "2026-12-08" / "2026/12/08"
-     * - "08-Dec-2026" / "8 Dec 2026" / "08-Dec" / "8 Dec"
-     * - "Dec 8, 2026" / "Dec 8"
-     */
     internal fun parseDateToDayCode(raw: String?, refYear: Int, refMonth: Int): Int? {
         if (raw.isNullOrBlank()) return null
         val cleaned = stripHtml(raw).trim()
         if (cleaned.equals("TBA", ignoreCase = true) || cleaned == "--" || cleaned == "-") return null
 
-        // ISO: YYYY-MM-DD
         Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})").find(cleaned)?.let { m ->
             val y = m.groupValues[1].toIntOrNull() ?: return null
             val mo = m.groupValues[2].toIntOrNull() ?: return null
@@ -597,7 +664,6 @@ class IpoGmpRemoteDataSource(
             if (mo in 1..12 && d in 1..31) return y * 10_000 + mo * 100 + d
         }
 
-        // DD-Mon-YYYY or DD Mon YYYY or DD-Mon
         Regex("(\\d{1,2})[\\s-]+([A-Za-z]{3,4})(?:[\\s,-]+(\\d{2,4}))?").find(cleaned)?.let { m ->
             val d = m.groupValues[1].toIntOrNull() ?: return null
             val mo = monthMap[m.groupValues[2].lowercase(Locale.US)] ?: return null
@@ -606,7 +672,6 @@ class IpoGmpRemoteDataSource(
             if (d in 1..31) return y * 10_000 + mo * 100 + d
         }
 
-        // Mon DD, YYYY or Mon DD
         Regex("([A-Za-z]{3,4})[\\s-]+(\\d{1,2})(?:[\\s,]+(\\d{2,4}))?").find(cleaned)?.let { m ->
             val mo = monthMap[m.groupValues[1].lowercase(Locale.US)] ?: return null
             val d = m.groupValues[2].toIntOrNull() ?: return null
@@ -619,7 +684,6 @@ class IpoGmpRemoteDataSource(
     }
 
     private fun inferYearForMonth(targetMonth: Int, refYear: Int, refMonth: Int): Int {
-        // Handle year boundary cleanly (e.g. in Dec, Jan is next year; in Jan, Nov/Dec is previous year)
         return when {
             refMonth >= 11 && targetMonth <= 2 -> refYear + 1
             refMonth <= 2 && targetMonth >= 11 -> refYear - 1
@@ -645,7 +709,6 @@ class IpoGmpRemoteDataSource(
 
     private fun splitDateRange(raw: String?): Pair<String?, String?> {
         if (raw.isNullOrBlank()) return null to null
-        // Handle e.g. "8-10 Dec" or "8 Dec - 10 Dec"
         val sameMonth = Regex("(\\d{1,2})\\s*[-–to]+\\s*(\\d{1,2})\\s+([A-Za-z]{3,4})(?:\\s+(\\d{4}))?", RegexOption.IGNORE_CASE)
             .find(raw)
         if (sameMonth != null) {

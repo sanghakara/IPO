@@ -95,120 +95,129 @@ object LongTermStockEngine {
         // 60-session Volume Accumulation / Distribution Ratio
         val accRatio = computeAccumulationRatio(valid.takeLast(min(60, valid.size)))
 
+        // Weekly-smoothed 5-day closing anchor to eliminate 1-day overnight whipsaw flips
+        val smoothedClose5D = closes.takeLast(min(5, closes.size)).average()
+        val smoothedDist200Pct = if (sma200 > 0.0) ((smoothedClose5D - sma200) / sma200) * 100.0 else 0.0
+        val sma200Prior = sma200Series.getOrElse((sma200Series.size - 21).coerceAtLeast(0)) { sma200 }
+        val is200DmaRising = sma200 >= sma200Prior * 0.995
+
         // Multi-factor 1-2 Year Conviction Scoring (0..100, starting from 50 neutral)
+        // Weighted heavily on slow weekly/structural metrics (200 DMA, 50 DMA, 2Y CAGR, 60D Volume)
+        // so single-day noise cannot flip a long-term Buy into a Sell overnight.
         var score = 50
         val checks = mutableListOf<LongTermIndicatorCheck>()
         val thesis = mutableListOf<String>()
         val warnings = mutableListOf<String>()
 
-        // 1. Primary Trend & 200 DMA Structure
+        // 1. Primary Structural Trend (Weekly-Smoothed Price vs 50 & 200 DMA — smooth buffer, no overnight cliff)
         when {
-            cmp > sma200 && isGoldenCross && dist200Pct in 0.0..18.0 -> {
-                score += 16
+            smoothedClose5D >= sma200 * 0.99 && isGoldenCross && smoothedDist200Pct <= 22.0 -> {
+                score += 18
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "50 / 200 DMA Trend",
+                        name = "Weekly 50 / 200 DMA Trend",
                         valueLabel = "Golden Cross",
-                        statusNote = "Price is ${formatSignedPct(dist200Pct)} above 200 DMA (${currencySymbol}${formatNum(sma200)})",
+                        statusNote = "5-day avg is ${formatSignedPct(smoothedDist200Pct)} above 200 DMA (${currencySymbol}${formatNum(sma200)})",
                         bias = IndicatorBias.BULLISH
                     )
                 )
-                thesis.add("Healthy primary uptrend: 50 DMA above 200 DMA with price in an actionable accumulation zone (${formatSignedPct(dist200Pct)} above 200 DMA).")
+                thesis.add("Stable primary uptrend: 50 DMA above 200 DMA with weekly-smoothed price in an actionable zone (${formatSignedPct(smoothedDist200Pct)} vs 200 DMA).")
             }
-            cmp > sma200 && isGoldenCross && dist200Pct > 18.0 -> {
-                score += 7
+            smoothedClose5D >= sma200 && isGoldenCross && smoothedDist200Pct > 22.0 -> {
+                score += 11
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "50 / 200 DMA Trend",
-                        valueLabel = "Extended +${formatOneDec(dist200Pct)}%",
-                        statusNote = "Strong uptrend but stretched above 200 DMA — prefer staggered dips",
+                        name = "Weekly 50 / 200 DMA Trend",
+                        valueLabel = "Uptrend +${formatOneDec(smoothedDist200Pct)}%",
+                        statusNote = "Strong uptrend above 200 DMA — prefer buying on dips",
                         bias = IndicatorBias.BULLISH
                     )
                 )
-                thesis.add("Strong secular uptrend above 50 & 200 DMA, though short-term extended from 200 DMA.")
-                warnings.add("Trading ${formatOneDec(dist200Pct)}% above 200 DMA; avoid lump-sum buying and accumulate on 5-8% pullbacks.")
+                thesis.add("Strong secular uptrend above 50 & 200 DMA; avoid chasing spikes and buy pullbacks.")
+                warnings.add("Stretched ${formatOneDec(smoothedDist200Pct)}% above 200 DMA; stagger entries on dips rather than lump-sum.")
             }
-            cmp >= sma200 * 0.96 && cmp <= sma200 * 1.02 -> {
-                score += 8
+            smoothedDist200Pct in -3.5..2.0 || (smoothedDist200Pct >= -4.5 && is200DmaRising) -> {
+                // Calm anti-whipsaw buffer near 200 DMA — never triggers a sudden panic Sell
+                score += 3
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "50 / 200 DMA Trend",
+                        name = "Weekly 50 / 200 DMA Trend",
                         valueLabel = "200 DMA Support",
-                        statusNote = "Testing long-term 200 DMA (${currencySymbol}${formatNum(sma200)})",
+                        statusNote = "Consolidating near 200 DMA (${currencySymbol}${formatNum(sma200)}) — hold / wait for direction",
                         bias = IndicatorBias.NEUTRAL
                     )
                 )
-                thesis.add("Hovering right near long-term 200 DMA support — favorable risk-reward for staggered 1-2Y accumulation if support holds.")
+                thesis.add("Trading inside the 200 DMA support buffer — normal consolidation, not a structural breakdown.")
             }
-            cmp < sma200 && !isGoldenCross -> {
+            smoothedClose5D < sma200 * 0.965 && !isGoldenCross -> {
                 score -= 18
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "50 / 200 DMA Trend",
+                        name = "Weekly 50 / 200 DMA Trend",
                         valueLabel = "Death Cross",
-                        statusNote = "Below both 50 & 200 DMA (${formatSignedPct(dist200Pct)})",
+                        statusNote = "Confirmed below both 50 & 200 DMA (${formatSignedPct(smoothedDist200Pct)})",
                         bias = IndicatorBias.BEARISH
                     )
                 )
-                warnings.add("Structural downtrend (Death Cross): 50 DMA below 200 DMA. Avoid catching falling knives until price reclaims 50 DMA.")
+                warnings.add("Confirmed structural downtrend (Death Cross below 200 DMA). Wait for a weekly reclaim above ${currencySymbol}${formatNum(sma50)}.")
             }
             else -> {
-                score -= 7
+                score -= 6
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "50 / 200 DMA Trend",
+                        name = "Weekly 50 / 200 DMA Trend",
                         valueLabel = "Below 200 DMA",
-                        statusNote = "${formatSignedPct(dist200Pct)} vs 200 DMA (${currencySymbol}${formatNum(sma200)})",
-                        bias = IndicatorBias.BEARISH
+                        statusNote = "${formatSignedPct(smoothedDist200Pct)} vs 200 DMA (${currencySymbol}${formatNum(sma200)})",
+                        bias = IndicatorBias.NEUTRAL
                     )
                 )
-                warnings.add("Trading below 200 DMA; wait for trend reversal confirmation above ${currencySymbol}${formatNum(sma50)}.")
+                warnings.add("Soft momentum below 200 DMA; wait for confirmation above ${currencySymbol}${formatNum(sma50)} before adding.")
             }
         }
 
         // 2. Compounding Power (2Y CAGR & 1Y Return)
         when {
-            twoYearCagrPct >= 18.0 && oneYearReturnPct >= 10.0 -> {
+            twoYearCagrPct >= 16.0 && oneYearReturnPct >= 8.0 -> {
                 score += 14
                 checks.add(
                     LongTermIndicatorCheck(
                         name = "2Y CAGR & 1Y Growth",
                         valueLabel = "${formatSignedPct(twoYearCagrPct)} CAGR",
-                        statusNote = "1Y return ${formatSignedPct(oneYearReturnPct)} — strong wealth compounder",
+                        statusNote = "1Y return ${formatSignedPct(oneYearReturnPct)} — consistent compounder",
                         bias = IndicatorBias.BULLISH
                     )
                 )
-                thesis.add("Consistent multi-year compounding at ${formatSignedPct(twoYearCagrPct)} CAGR with ${formatSignedPct(oneYearReturnPct)} 1-year momentum.")
+                thesis.add("Proven multi-year compounding at ${formatSignedPct(twoYearCagrPct)} CAGR (${formatSignedPct(oneYearReturnPct)} 1Y).")
             }
-            twoYearCagrPct >= 8.0 -> {
-                score += 6
+            twoYearCagrPct >= 7.0 -> {
+                score += 7
                 checks.add(
                     LongTermIndicatorCheck(
                         name = "2Y CAGR & 1Y Growth",
                         valueLabel = "${formatSignedPct(twoYearCagrPct)} CAGR",
-                        statusNote = "1Y return ${formatSignedPct(oneYearReturnPct)} — steady compounding",
+                        statusNote = "1Y return ${formatSignedPct(oneYearReturnPct)} — steady growth",
                         bias = IndicatorBias.BULLISH
                     )
                 )
             }
-            twoYearCagrPct <= -5.0 -> {
+            twoYearCagrPct <= -8.0 -> {
                 score -= 14
                 checks.add(
                     LongTermIndicatorCheck(
                         name = "2Y CAGR & 1Y Growth",
                         valueLabel = "${formatSignedPct(twoYearCagrPct)} CAGR",
-                        statusNote = "1Y return ${formatSignedPct(oneYearReturnPct)} — capital erosion trend",
+                        statusNote = "1Y return ${formatSignedPct(oneYearReturnPct)} — prolonged capital erosion",
                         bias = IndicatorBias.BEARISH
                     )
                 )
-                warnings.add("Negative 2-year CAGR (${formatSignedPct(twoYearCagrPct)}) signals prolonged underperformance vs market benchmarks.")
+                warnings.add("Negative 2-year CAGR (${formatSignedPct(twoYearCagrPct)}) signals sustained underperformance.")
             }
             else -> {
                 checks.add(
                     LongTermIndicatorCheck(
                         name = "2Y CAGR & 1Y Growth",
                         valueLabel = "${formatSignedPct(twoYearCagrPct)} CAGR",
-                        statusNote = "1Y return ${formatSignedPct(oneYearReturnPct)} — sideways consolidation",
+                        statusNote = "1Y return ${formatSignedPct(oneYearReturnPct)} — sideways base",
                         bias = IndicatorBias.NEUTRAL
                     )
                 )
@@ -217,40 +226,40 @@ object LongTermStockEngine {
 
         // 3. 52-Week Range & Valuation Pullback Position
         when {
-            discountFromHighPct in 5.0..20.0 && cmp >= sma200 * 0.98 -> {
+            discountFromHighPct in 4.0..22.0 && smoothedClose5D >= sma200 * 0.97 -> {
                 score += 10
                 checks.add(
                     LongTermIndicatorCheck(
                         name = "52-Week Range",
                         valueLabel = "-${formatOneDec(discountFromHighPct)}% off High",
-                        statusNote = "Healthy pullback inside uptrend (52W: ${currencySymbol}${formatNum(week52Low)} – ${currencySymbol}${formatNum(week52High)})",
+                        statusNote = "Healthy pullback in uptrend (52W: ${currencySymbol}${formatNum(week52Low)} – ${currencySymbol}${formatNum(week52High)})",
                         bias = IndicatorBias.BULLISH
                     )
                 )
-                thesis.add("Available at a ${formatOneDec(discountFromHighPct)}% pullback from 52-week high while preserving structural support.")
+                thesis.add("Trading ${formatOneDec(discountFromHighPct)}% below 52W high while keeping primary uptrend intact.")
             }
-            discountFromHighPct < 5.0 -> {
-                score += 5
+            discountFromHighPct < 4.0 -> {
+                score += 6
                 checks.add(
                     LongTermIndicatorCheck(
                         name = "52-Week Range",
                         valueLabel = "Near 52W High",
-                        statusNote = "${formatOneDec(pos52W * 100.0)}% of 52W range — breakout strength",
+                        statusNote = "${formatOneDec(pos52W * 100.0)}% of 52W range — strong leadership",
                         bias = IndicatorBias.BULLISH
                     )
                 )
             }
-            discountFromHighPct > 32.0 -> {
+            discountFromHighPct > 35.0 -> {
                 score -= 10
                 checks.add(
                     LongTermIndicatorCheck(
                         name = "52-Week Range",
                         valueLabel = "-${formatOneDec(discountFromHighPct)}% off High",
-                        statusNote = "Deep correction zone — confirm base formation before adding",
+                        statusNote = "Deep correction — wait for multi-week base before buying",
                         bias = IndicatorBias.BEARISH
                     )
                 )
-                warnings.add("Down ${formatOneDec(discountFromHighPct)}% from its 52-week high; heavy overhead supply may cap rallies.")
+                warnings.add("Down ${formatOneDec(discountFromHighPct)}% from its 52-week high; heavy overhead supply.")
             }
             else -> {
                 checks.add(
@@ -264,40 +273,40 @@ object LongTermStockEngine {
             }
         }
 
-        // 4. MACD (12, 26, 9) & Daily RSI(14) Swing Timing
+        // 4. Entry Timing Filter (Daily MACD & RSI — intentionally low weight ±4 so 1-day noise NEVER flips a long-term call)
         val macdBullish = macdLine > macdSignal && macdHist >= 0.0
         val macdBearish = macdLine < macdSignal && macdHist < 0.0
         when {
-            macdBullish && rsi14 in 42.0..68.0 -> {
-                score += 10
+            macdBullish && rsi14 in 40.0..68.0 -> {
+                score += 4
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "MACD & RSI (14)",
-                        valueLabel = "RSI ${formatOneDec(rsi14)} · Bullish",
-                        statusNote = "Positive MACD crossover without overbought exhaustion",
+                        name = "Entry Timing (RSI/MACD)",
+                        valueLabel = "RSI ${formatOneDec(rsi14)} · Healthy",
+                        statusNote = "Balanced momentum for staggered entry",
                         bias = IndicatorBias.BULLISH
                     )
                 )
             }
-            rsi14 > 74.0 -> {
-                score -= 6
+            rsi14 > 75.0 -> {
+                score -= 3
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "MACD & RSI (14)",
-                        valueLabel = "RSI ${formatOneDec(rsi14)} · Overbought",
-                        statusNote = "Euphoric zone — trim partial gains or wait for cool-off",
-                        bias = IndicatorBias.BEARISH
+                        name = "Entry Timing (RSI/MACD)",
+                        valueLabel = "RSI ${formatOneDec(rsi14)} · Stretched",
+                        statusNote = "Overbought short-term — wait for minor dip instead of chasing",
+                        bias = IndicatorBias.NEUTRAL
                     )
                 )
-                warnings.add("Daily RSI at ${formatOneDec(rsi14)} indicates near-term overbought conditions; stagger entries over 4-6 weeks.")
+                warnings.add("Short-term RSI (${formatOneDec(rsi14)}) is warm; avoid chasing spikes and buy on dips.")
             }
-            macdBearish && rsi14 < 45.0 -> {
-                score -= 9
+            macdBearish && rsi14 < 38.0 -> {
+                score -= 4
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "MACD & RSI (14)",
-                        valueLabel = "RSI ${formatOneDec(rsi14)} · Weak",
-                        statusNote = "Negative MACD momentum — selling pressure active",
+                        name = "Entry Timing (RSI/MACD)",
+                        valueLabel = "RSI ${formatOneDec(rsi14)} · Soft",
+                        statusNote = "Short-term pullback active — wait for green candle stabilization",
                         bias = IndicatorBias.BEARISH
                     )
                 )
@@ -305,47 +314,47 @@ object LongTermStockEngine {
             else -> {
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "MACD & RSI (14)",
-                        valueLabel = "RSI ${formatOneDec(rsi14)} · Balanced",
-                        statusNote = if (macdBullish) "MACD positive" else "Consolidating momentum",
+                        name = "Entry Timing (RSI/MACD)",
+                        valueLabel = "RSI ${formatOneDec(rsi14)} · Neutral",
+                        statusNote = if (macdBullish) "Steady momentum" else "Normal consolidation",
                         bias = IndicatorBias.NEUTRAL
                     )
                 )
             }
         }
 
-        // 5. Institutional Volume Flow (60-session Accumulation/Distribution)
+        // 5. Institutional Volume Flow (60-session Accumulation/Distribution — slow & stable)
         when {
-            accRatio >= 1.2 -> {
-                score += 8
+            accRatio >= 1.15 -> {
+                score += 9
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "Volume Accumulation",
+                        name = "60-Day Volume Flow",
                         valueLabel = "${formatTwoDec(accRatio)}x Up-Vol",
-                        statusNote = "Stronger buying volume on up-days over past 60 sessions",
+                        statusNote = "Stronger institutional buying on up-days over 60 sessions",
                         bias = IndicatorBias.BULLISH
                     )
                 )
-                thesis.add("Institutional accumulation visible with ${formatTwoDec(accRatio)}x higher volume on advancing days.")
+                thesis.add("60-day institutional accumulation (${formatTwoDec(accRatio)}x up-day vs down-day volume).")
             }
-            accRatio <= 0.82 -> {
+            accRatio <= 0.80 -> {
                 score -= 8
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "Volume Accumulation",
-                        valueLabel = "${formatTwoDec(accRatio)}x Dist.",
-                        statusNote = "Heavier selling volume on down-days (distribution)",
+                        name = "60-Day Volume Flow",
+                        valueLabel = "${formatTwoDec(accRatio)}x Selling",
+                        statusNote = "Heavier volume on red sessions over past 60 days",
                         bias = IndicatorBias.BEARISH
                     )
                 )
-                warnings.add("Distribution pattern (${formatTwoDec(accRatio)}x up/down volume ratio) suggests institutional profit booking.")
+                warnings.add("60-day distribution (${formatTwoDec(accRatio)}x ratio) indicates persistent supply.")
             }
             else -> {
                 checks.add(
                     LongTermIndicatorCheck(
-                        name = "Volume Accumulation",
-                        valueLabel = "${formatTwoDec(accRatio)}x Neutral",
-                        statusNote = "Balanced institutional buying and selling volume",
+                        name = "60-Day Volume Flow",
+                        valueLabel = "${formatTwoDec(accRatio)}x Balanced",
+                        statusNote = "Balanced institutional participation",
                         bias = IndicatorBias.NEUTRAL
                     )
                 )
@@ -354,13 +363,13 @@ object LongTermStockEngine {
 
         // 6. Risk & Drawdown Stability
         val riskBias = when {
-            maxDrawdownPct <= 20.0 && annVolatilityPct <= 28.0 -> {
+            maxDrawdownPct <= 22.0 && annVolatilityPct <= 30.0 -> {
                 score += 6
                 IndicatorBias.BULLISH
             }
-            maxDrawdownPct >= 38.0 || annVolatilityPct >= 45.0 -> {
-                score -= 7
-                warnings.add("High historical drawdown (-${formatOneDec(maxDrawdownPct)}%) & volatility (${formatOneDec(annVolatilityPct)}%/yr) — keep position size disciplined.")
+            maxDrawdownPct >= 40.0 || annVolatilityPct >= 48.0 -> {
+                score -= 6
+                warnings.add("High historical drawdown (-${formatOneDec(maxDrawdownPct)}%) — keep position size small.")
                 IndicatorBias.BEARISH
             }
             else -> IndicatorBias.NEUTRAL
@@ -369,23 +378,33 @@ object LongTermStockEngine {
             LongTermIndicatorCheck(
                 name = "Risk & Drawdown",
                 valueLabel = "-${formatOneDec(maxDrawdownPct)}% Max DD",
-                statusNote = "Annualized volatility ${formatOneDec(annVolatilityPct)}%${if (higherHighsHigherLows) " · Higher-Lows intact" else ""}",
+                statusNote = "Volatility ${formatOneDec(annVolatilityPct)}%/yr${if (higherHighsHigherLows) " · Higher-Lows intact" else ""}",
                 bias = riskBias
             )
         )
 
         if (higherHighsHigherLows) {
-            score += 4
+            score += 5
         }
 
         val convictionScore = score.coerceIn(10, 96)
 
+        // Anti-Whipsaw Verdict Rules:
+        // - SELL_EXIT / BOOK_PROFIT requires a CONFIRMED structural breakdown below 200 DMA (never triggered by a 1-day dip!)
+        // - Wide HOLD_WATCH zone protects investors from flip-flopping calls
+        val confirmedDowntrend = smoothedClose5D < sma200 * 0.965 && !isGoldenCross
+        val mildStructuralWeakness = smoothedClose5D < sma200 * 0.96 && twoYearCagrPct < 0.0
         val verdict = when {
-            convictionScore >= 72 && dist200Pct <= 22.0 && rsi14 <= 72.0 -> LongTermVerdict.STRONG_BUY
-            convictionScore >= 60 -> LongTermVerdict.BUY_ON_DIPS
-            convictionScore >= 44 -> LongTermVerdict.HOLD_WATCH
-            convictionScore >= 32 -> LongTermVerdict.BOOK_PROFIT
-            else -> LongTermVerdict.SELL_EXIT
+            convictionScore >= 70 && smoothedClose5D >= sma200 * 0.99 && isGoldenCross && smoothedDist200Pct <= 24.0 && rsi14 <= 74.0 ->
+                LongTermVerdict.STRONG_BUY
+            convictionScore >= 58 && smoothedClose5D >= sma200 * 0.97 ->
+                LongTermVerdict.BUY_ON_DIPS
+            confirmedDowntrend && convictionScore < 38 ->
+                LongTermVerdict.SELL_EXIT
+            (confirmedDowntrend || mildStructuralWeakness) && convictionScore < 46 ->
+                LongTermVerdict.BOOK_PROFIT
+            else ->
+                LongTermVerdict.HOLD_WATCH
         }
 
         // Compute actionable 1-2 Year Buy Zone, 1Y Target, 2Y Target, and Structural Exit SL

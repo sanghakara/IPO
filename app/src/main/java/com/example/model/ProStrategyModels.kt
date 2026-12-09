@@ -84,5 +84,6 @@ data class ProStrategyPlaybook(
     val fibSupport500: Double,
     val fibSupport618: Double,
     val strategyChecks: List<StrategyChecklistItem>,
-    val riskManagementRule: String
+    val riskManagementRule: String,
+    val fivePillarReport: FivePillarIntelligenceReport? = null
 )

@@ -37,9 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.FivePillarIntelligenceEngine
 import com.example.domain.IpoProfitCalculator
 import com.example.model.IpoBoard
 import com.example.model.IpoItem
+import com.example.model.MacroGeopoliticalSnapshot
 import com.example.model.ProfitCalculationInput
 import com.example.model.SubscriptionTier
 import com.example.ui.theme.LocalFinanceColors
@@ -51,6 +53,7 @@ import com.example.ui.util.Formatters
 fun IpoDetailSheet(
     ipo: IpoItem,
     isWatchlisted: Boolean,
+    macroSnapshot: MacroGeopoliticalSnapshot? = null,
     onDismiss: () -> Unit,
     onToggleWatchlist: () -> Unit,
     onOpenInCalculator: () -> Unit,
@@ -178,13 +181,22 @@ fun IpoDetailSheet(
                 }
             }
 
-            // Share Market Guru Verdict & 3-Day Post-Listing Forecast
-            val guruInsight = remember(ipo) {
-                com.example.domain.MarketGuruAdvisor.analyze(ipo)
+            // Share Market Guru Verdict & 3-Day Post-Listing Forecast (calibrated by live 5-Pillar Macro/Geo data)
+            val guruInsight = remember(ipo, macroSnapshot) {
+                com.example.domain.MarketGuruAdvisor.analyze(ipo, macroSnapshot)
             }
             MarketGuruAdvisoryPanel(
                 insight = guruInsight,
                 issuePrice = if (ipo.priceMax > 0.0) ipo.priceMax else 100.0
+            )
+
+            val ipoFivePillar = remember(ipo, macroSnapshot) {
+                FivePillarIntelligenceEngine.evaluateIpoMacroContext(ipo, macroSnapshot)
+            }
+            FivePillarBreakdownCard(
+                report = ipoFivePillar,
+                title = "5-Pillar IPO Context (Macro, VIX & Geopolitics)",
+                initiallyExpanded = false
             )
 
             // Timeline milestones

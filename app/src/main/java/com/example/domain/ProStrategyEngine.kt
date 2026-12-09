@@ -1,7 +1,11 @@
 package com.example.domain
 
 import com.example.model.BuyTranchePoint
+import com.example.model.CompanyBackData
+import com.example.model.GeopoliticalRiskLevel
 import com.example.model.LongTermStockAnalysis
+import com.example.model.MacroGeopoliticalSnapshot
+import com.example.model.MarketRegime
 import com.example.model.MarketStage
 import com.example.model.ProStrategyPlaybook
 import com.example.model.SellTargetPoint
@@ -14,7 +18,11 @@ import kotlin.math.round
 
 object ProStrategyEngine {
 
-    fun buildPlaybook(stock: LongTermStockAnalysis): ProStrategyPlaybook {
+    fun buildPlaybook(
+        stock: LongTermStockAnalysis,
+        macro: MacroGeopoliticalSnapshot? = null,
+        backData: CompanyBackData? = null
+    ): ProStrategyPlaybook {
         val cmp = max(stock.lastPrice, 0.05)
         val sma50 = max(stock.sma50, 0.05)
         val sma200 = max(stock.sma200, 0.05)
@@ -132,19 +140,36 @@ object ProStrategyEngine {
 
         val checks = listOf(weinsteinCheck, sepaCheck, accumCheck, valueCheck, rrCheck)
         val passCount = checks.count { it.status == StrategyCheckStatus.PASS }
-        val failCount = checks.count { it.status == StrategyCheckStatus.FAIL }
 
-        val shouldAvoidFreshBuy = stage == MarketStage.STAGE_4_DECLINING ||
-            (stage == MarketStage.STAGE_3_DISTRIBUTION && passCount <= 1) ||
-            (failCount >= 3 && passCount <= 1)
+        // 5-Pillar Live Intelligence (Macro, Human Nature, Company Back Data, Geopolitics)
+        val fivePillarReport = if (macro != null || backData != null) {
+            FivePillarIntelligenceEngine.evaluateStock(
+                stock = stock,
+                macro = macro,
+                backData = backData
+            )
+        } else {
+            null
+        }
+        val targetMultiplier = fivePillarReport?.targetMultiplier ?: 1.0
 
-        // Hard Stop-Loss (strict invalidation below structural support)
-        val hardStop = roundPrice(
-            min(stock.exitStopLoss, cmp * 0.94).coerceAtLeast(low52 * 0.88).coerceAtLeast(0.01)
-        )
+        // Single source of truth: strictly consistent with LongTermStockAnalysis.verdict (no contradictory signals!)
+        val shouldAvoidFreshBuy = stock.verdict.isBearish || stage == MarketStage.STAGE_4_DECLINING
+
+        // Structural stop-loss tightened modestly during geopolitical shock or bear risk-off regime
+        val baseStop = stock.exitStopLoss.coerceAtLeast(0.01)
+        val isMacroShock = macro != null && (
+            macro.geoRiskLevel == GeopoliticalRiskLevel.HIGH_SHOCK ||
+                macro.marketRegime == MarketRegime.BEAR_RISK_OFF
+            )
+        val hardStop = if (isMacroShock && baseStop < cmp * 0.94) {
+            roundPrice((baseStop + (cmp - baseStop) * 0.16).coerceAtMost(cmp * 0.955))
+        } else {
+            baseStop
+        }
         val stopRiskPct = (((cmp - hardStop) / cmp) * 100.0).coerceIn(3.0, 35.0)
 
-        // Exact Reversal Trigger Price (for Stage 3/4 wait discipline)
+        // Exact Reversal Trigger Price (for Stage 4 / Bearish wait discipline)
         val reversalTrigger = roundPrice(max(sma50 * 1.02, max(cmp * 1.04, sma200 * 1.01)))
 
         // Staged 3-Tranche Buy Ladder ("Invest at Which Point")
@@ -163,21 +188,20 @@ object ProStrategyEngine {
             stage = stage
         )
 
-        // Staged 3-Step Sell & Profit-Booking Ladder ("Sell at Which Point")
+        // Staged 3-Step Sell & Profit-Booking Ladder ("Sell at Which Point"), calibrated by 5-Pillar Engine
         val sellLadder = buildSellLadder(
             stock = stock,
             cmp = cmp,
             high52 = high52,
-            stage = stage
+            stage = stage,
+            targetMultiplier = targetMultiplier
         )
 
         val proGradeLabel = when {
-            passCount == 5 -> "A+ Institutional Leader"
-            passCount == 4 -> "A High-Conviction Setup"
-            passCount == 3 && !shouldAvoidFreshBuy -> "B+ Selective Pullback Setup"
-            passCount == 2 && !shouldAvoidFreshBuy -> "B Watchlist / Wait for Trigger"
-            stage == MarketStage.STAGE_3_DISTRIBUTION -> "C+ Tighten Stops / Book Gains"
-            else -> "D Avoid Fresh Entry"
+            shouldAvoidFreshBuy -> "Avoid Fresh Entry · Protect Capital"
+            passCount >= 4 && stock.verdict.isBullish -> "Strong Uptrend Setup ($passCount/5)"
+            stock.verdict.isBullish -> "Buy on Dips Setup ($passCount/5)"
+            else -> "Hold / Wait for Clarity ($passCount/5)"
         }
 
         val currency = stock.currencySymbol
@@ -189,31 +213,29 @@ object ProStrategyEngine {
 
         val bestActionHeadline = when {
             shouldAvoidFreshBuy ->
-                "Hold cash. Do not catch falling knives—wait for a daily close above ${fmt(currency, reversalTrigger)} before entering."
-            passCount >= 4 && extFrom200 <= 24.0 ->
-                "Prime Stage 2 leader. Accumulate in 3 tranches between ${fmt(currency, t2Price)} and ${fmt(currency, t1Price)}; trail winners."
-            extFrom200 > 24.0 ->
-                "Strong leader but extended above 200 DMA. Start light near ${fmt(currency, t1Price)} and deploy heavier on pullbacks to ${fmt(currency, t2Price)}."
-            stage == MarketStage.STAGE_1_ACCUMULATION ->
-                "Base-building setup. Accumulate patiently near ${fmt(currency, t2Price)}–${fmt(currency, t1Price)} and scale up on breakout strength."
+                "Confirmed downtrend below 200 DMA. Stay out of fresh buys until price reclaims ${fmt(currency, reversalTrigger)} on a weekly basis."
+            stock.verdict == com.example.model.LongTermVerdict.STRONG_BUY ->
+                "Primary uptrend intact. Accumulate in 3 steps between ${fmt(currency, t2Price)} and ${fmt(currency, t1Price)}; hold for 1–2 years."
+            stock.verdict == com.example.model.LongTermVerdict.BUY_ON_DIPS ->
+                "Uptrend intact. Don't chase green candles — add calmly on pullbacks between ${fmt(currency, t2Price)} and ${fmt(currency, t1Price)}."
             else ->
-                "Selective setup ($passCount/5 rules met). Enter strictly on dips near ${fmt(currency, t2Price)} with hard stop at ${fmt(currency, hardStop)}."
+                "Sideways / consolidation zone. Existing holders can hold above ${fmt(currency, hardStop)}; fresh buyers wait for pullback near ${fmt(currency, t2Price)}."
         }
 
         val exactBuySummary = if (shouldAvoidFreshBuy) {
-            "Avoid fresh buys now · Re-enter only above ${fmt(currency, reversalTrigger)}"
+            "Avoid now · Re-enter only above ${fmt(currency, reversalTrigger)}"
         } else {
-            "Invest ${fmt(currency, t2Price)} – ${fmt(currency, t1Price)} (3 tranches)"
+            "Buy ${fmt(currency, t2Price)} – ${fmt(currency, t1Price)}"
         }
 
         val exactSellSummary =
-            "Book @ ${fmt(currency, s1Price)} / ${fmt(currency, s2Price)} · Trail to ${fmt(currency, s3Price)}"
+            "Sell @ ${fmt(currency, s1Price)} / ${fmt(currency, s2Price)} · Trail ${fmt(currency, s3Price)}"
 
         val trailingStopRule =
-            "Once Step 1 (${fmt(currency, s1Price)}) hits, raise your Stop-Loss to Cost Price so the trade becomes risk-free. Trail remaining shares below the rising 50 DMA (${fmt(currency, sma50)}) on weekly closes."
+            "After Target 1 (${fmt(currency, s1Price)}) hits, move Stop-Loss to your Buy Price (risk-free). Trail remaining shares with weekly closes below 50 DMA (${fmt(currency, sma50)})."
 
         val riskManagementRule =
-            "Pro Risk Rule: Risk max 1%–2% of total portfolio per stock (Stop distance: ${String.format("%.1f%%", stopRiskPct)}). Never average down if price closes below ${fmt(currency, hardStop)}."
+            "Risk Rule: Limit risk to 1%–2% of capital per stock (Stop distance: ${String.format("%.1f%%", stopRiskPct)}). Never average down below ${fmt(currency, hardStop)}."
 
         return ProStrategyPlaybook(
             stage = stage,
@@ -234,7 +256,8 @@ object ProStrategyEngine {
             fibSupport500 = fib500,
             fibSupport618 = fib618,
             strategyChecks = checks,
-            riskManagementRule = riskManagementRule
+            riskManagementRule = riskManagementRule,
+            fivePillarReport = fivePillarReport
         )
     }
 
@@ -244,20 +267,23 @@ object ProStrategyEngine {
         sma50: Double,
         sma200: Double
     ): MarketStage {
-        val above200 = cmp >= sma200 * 0.99
-        val above50 = cmp >= sma50 * 0.985
-        val golden = sma50 >= sma200 * 0.99
+        val anchor = stock.chartCloses.takeLast(3).takeIf { it.isNotEmpty() }?.average() ?: cmp
+        val above200 = anchor >= sma200 * 0.97
+        val nearOrAbove50 = anchor >= sma50 * 0.955
+        val golden = sma50 >= sma200 * 0.985
 
         return when {
-            above200 && above50 && golden && stock.accumulationRatio >= 0.92 ->
+            stock.verdict.isBullish && above200 && golden ->
                 MarketStage.STAGE_2_ADVANCING
-            above200 && golden && (!above50 || stock.accumulationRatio < 0.92 || stock.rsi14Daily > 76.0) ->
+            above200 && nearOrAbove50 && golden && stock.accumulationRatio >= 0.88 ->
+                MarketStage.STAGE_2_ADVANCING
+            above200 && golden && (!nearOrAbove50 || stock.accumulationRatio < 0.85 || stock.rsi14Daily > 78.0) ->
                 MarketStage.STAGE_3_DISTRIBUTION
-            !above200 && !above50 && (!golden || stock.oneYearReturnPercent < -8.0) ->
+            !above200 && !nearOrAbove50 && (!golden || stock.oneYearReturnPercent < -10.0) ->
                 MarketStage.STAGE_4_DECLINING
-            above50 && !above200 ->
+            nearOrAbove50 && !above200 ->
                 MarketStage.STAGE_1_ACCUMULATION
-            abs(stock.distanceFrom200DmaPercent) <= 8.0 && stock.accumulationRatio >= 0.95 ->
+            abs(stock.distanceFrom200DmaPercent) <= 8.0 && stock.accumulationRatio >= 0.90 ->
                 MarketStage.STAGE_1_ACCUMULATION
             else ->
                 MarketStage.STAGE_4_DECLINING
@@ -362,19 +388,26 @@ object ProStrategyEngine {
         stock: LongTermStockAnalysis,
         cmp: Double,
         high52: Double,
-        stage: MarketStage
+        stage: MarketStage,
+        targetMultiplier: Double = 1.0
     ): List<SellTargetPoint> {
-        val rawS2 = max(stock.target1Year, cmp * 1.24)
-        val rawS3 = max(stock.target2Year, rawS2 * 1.25)
+        val baseS2 = max(stock.target1Year, cmp * 1.24)
+        val baseS3 = max(stock.target2Year, baseS2 * 1.25)
 
-        val rawS1 = when {
-            high52 > cmp * 1.10 && high52 < rawS2 * 0.92 -> high52
-            else -> cmp + (rawS2 - cmp) * 0.52
+        val baseS1 = when {
+            high52 > cmp * 1.10 && high52 < baseS2 * 0.92 -> high52
+            else -> cmp + (baseS2 - cmp) * 0.52
         }.coerceAtLeast(cmp * 1.12)
 
-        val s1 = roundPrice(rawS1)
-        val s2 = roundPrice(max(rawS2, s1 * 1.10))
-        val s3 = roundPrice(max(rawS3, s2 * 1.15))
+        // Calibrate target prices using 5-Pillar Macro + Geopolitical + Company Back Data multiplier
+        // Scaling the target level directly (with strict ascending floors above CMP)
+        val scaledS1 = max(cmp * 1.06, baseS1 * targetMultiplier)
+        val scaledS2 = max(scaledS1 * 1.08, baseS2 * targetMultiplier)
+        val scaledS3 = max(scaledS2 * 1.12, baseS3 * targetMultiplier)
+
+        val s1 = roundPrice(scaledS1)
+        val s2 = roundPrice(max(scaledS2, s1 * 1.08))
+        val s3 = roundPrice(max(scaledS3, s2 * 1.12))
 
         val s1Upside = ((s1 - cmp) / cmp) * 100.0
         val s2Upside = ((s2 - cmp) / cmp) * 100.0

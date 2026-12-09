@@ -5,6 +5,7 @@ import com.example.domain.LongTermStockEngine
 import com.example.domain.PennyStockBoomEngine
 import com.example.domain.StockPredictionEngine
 import com.example.domain.Under50BreakoutEngine
+import com.example.model.CompanyBackData
 import com.example.model.DailyCandle
 import com.example.model.DualHorizonStockReport
 import com.example.model.IntradayAssetAnalysis
@@ -29,7 +30,8 @@ import java.net.URLEncoder
 import java.util.Locale
 
 class LongTermStockDataSource(
-    private val client: OkHttpClient = IntradayMarketDataSource.defaultIntradayClient()
+    private val client: OkHttpClient = IntradayMarketDataSource.defaultIntradayClient(),
+    private val macroCompanyDataSource: MacroAndCompanyDataSource = MacroAndCompanyDataSource(client)
 ) {
     private data class StockSpec(
         val yahooSymbol: String,
@@ -459,31 +461,40 @@ class LongTermStockDataSource(
             var resolvedYahoo = candidates.first()
             var longTerm: LongTermStockAnalysis? = null
             var intraday: IntradayAssetAnalysis? = null
+            var companyBackData: CompanyBackData? = null
 
             for (candidate in candidates) {
-                val pair = coroutineScope {
+                val resolvedShort = shortSymbol.ifBlank { candidate.substringBefore(".") }
+                val triple = coroutineScope {
                     val ltJob = async {
                         fetchLongTermAnalysis(
                             yahooSymbol = candidate,
-                            shortSymbol = shortSymbol.ifBlank { candidate.substringBefore(".") },
-                            displayName = displayName.ifBlank { candidate.substringBefore(".") },
+                            shortSymbol = resolvedShort,
+                            displayName = displayName.ifBlank { resolvedShort },
                             sectorOrTag = sectorOrTag.ifBlank { "Equity" }
                         )
                     }
                     val intraJob = async {
                         fetchIntradayAnalysis(
                             yahooSymbol = candidate,
-                            shortSymbol = shortSymbol.ifBlank { candidate.substringBefore(".") },
-                            displayName = displayName.ifBlank { candidate.substringBefore(".") },
+                            shortSymbol = resolvedShort,
+                            displayName = displayName.ifBlank { resolvedShort },
                             sectorOrTag = sectorOrTag.ifBlank { "Equity" }
                         )
                     }
-                    ltJob.await() to intraJob.await()
+                    val backDataJob = async {
+                        macroCompanyDataSource.fetchCompanyBackData(
+                            yahooSymbol = candidate,
+                            shortSymbol = resolvedShort
+                        )
+                    }
+                    Triple(ltJob.await(), intraJob.await(), backDataJob.await())
                 }
-                if (pair.first != null || pair.second != null) {
+                if (triple.first != null || triple.second != null) {
                     resolvedYahoo = candidate
-                    longTerm = pair.first
-                    intraday = pair.second
+                    longTerm = triple.first
+                    intraday = triple.second
+                    companyBackData = triple.third
                     break
                 }
             }
@@ -501,7 +512,8 @@ class LongTermStockDataSource(
                         sectorOrTag = longTerm?.sectorOrTag ?: intraday?.sectorOrTag ?: sectorOrTag,
                         longTerm = longTerm,
                         intraday = intraday,
-                        fetchedAtMillis = System.currentTimeMillis()
+                        fetchedAtMillis = System.currentTimeMillis(),
+                        companyBackData = companyBackData
                     )
                 )
             }

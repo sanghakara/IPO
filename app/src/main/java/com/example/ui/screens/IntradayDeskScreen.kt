@@ -148,6 +148,17 @@ fun IntradayDeskScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Compact Live Market / India VIX / Geopolitical Pulse Strip (1-tap expand)
+                    if (uiState.macroSnapshot != null || uiState.isRefreshingMacro) {
+                        item(key = "live_macro_geo_strip") {
+                            LiveMacroGeoStrip(
+                                macro = uiState.macroSnapshot,
+                                isLoading = uiState.isRefreshingMacro,
+                                onRefresh = onRefresh
+                            )
+                        }
+                    }
+
                     // Sub-Tab Content
                     when (uiState.selectedIntradaySubTab) {
                         IntradaySubTab.MY_STOCKS -> {
@@ -392,6 +403,11 @@ fun IntradayDeskScreen(
                                 }
 
                                 is LongTermLoadState.Ready -> {
+                                    item(key = "lt_hint") {
+                                        HorizonHintPill(
+                                            text = "Long-Term (1–2Y) · Weekly-smoothed trend so 1-day dips don't flip Buy to Sell"
+                                        )
+                                    }
                                     item(key = "lt_filters") {
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             items(LongTermFilter.entries) { filter ->
@@ -479,42 +495,9 @@ fun IntradayDeskScreen(
                                         }
 
                                         IntradaySubTab.HOT_STOCKS -> {
-                                            item(key = "hot_stocks_search") {
-                                                OutlinedTextField(
-                                                    value = uiState.intradaySearchQuery,
-                                                    onValueChange = onSearchChange,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .testTag("intraday_search_input"),
-                                                    placeholder = {
-                                                        Text(stringResource(R.string.search_intraday_placeholder))
-                                                    },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Search,
-                                                            contentDescription = null
-                                                        )
-                                                    },
-                                                    trailingIcon = {
-                                                        if (uiState.intradaySearchQuery.isNotEmpty()) {
-                                                            IconButton(
-                                                                onClick = { onSearchChange("") },
-                                                                modifier = Modifier.testTag("intraday_clear_search")
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Close,
-                                                                    contentDescription = stringResource(R.string.clear_search)
-                                                                )
-                                                            }
-                                                        }
-                                                    },
-                                                    singleLine = true,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    colors = OutlinedTextFieldDefaults.colors(
-                                                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                                                        unfocusedBorderColor = LocalFinanceColors.current.cardBorder
-                                                    )
+                                            item(key = "hot_stocks_hint") {
+                                                HorizonHintPill(
+                                                    text = "Intraday (Today Only · 5-Min Chart) · Shows Buy/Sell only when 4+ indicators agree"
                                                 )
                                             }
 
@@ -656,6 +639,25 @@ private fun BrokerFilterChip(
         ),
         modifier = Modifier.testTag(testTag)
     )
+}
+
+@Composable
+private fun HorizonHintPill(text: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, LocalFinanceColors.current.cardBorder)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
 }
 
 @Composable

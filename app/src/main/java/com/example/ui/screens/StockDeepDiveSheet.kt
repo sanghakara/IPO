@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,11 +60,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.CompanyBackData
 import com.example.model.DeepDiveHorizonTab
 import com.example.model.DualHorizonStockReport
 import com.example.model.IndicatorBias
 import com.example.model.IntradayAssetAnalysis
 import com.example.model.LongTermStockAnalysis
+import com.example.model.MacroGeopoliticalSnapshot
 import com.example.ui.StockDeepDiveState
 import com.example.ui.theme.LocalFinanceColors
 import com.example.ui.theme.MonoStyles
@@ -78,6 +81,7 @@ import kotlin.math.max
 fun StockDeepDiveSheet(
     state: StockDeepDiveState,
     initialTab: DeepDiveHorizonTab,
+    macroSnapshot: MacroGeopoliticalSnapshot? = null,
     isSavedInMyStocks: Boolean = false,
     onToggleSaveStock: ((DualHorizonStockReport) -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -155,6 +159,7 @@ fun StockDeepDiveSheet(
             is StockDeepDiveState.Ready -> {
                 StockDeepDiveContent(
                     report = state.report,
+                    macroSnapshot = macroSnapshot,
                     selectedTab = selectedTab,
                     isSavedInMyStocks = isSavedInMyStocks,
                     onToggleSaveStock = onToggleSaveStock,
@@ -169,6 +174,7 @@ fun StockDeepDiveSheet(
 @Composable
 private fun StockDeepDiveContent(
     report: DualHorizonStockReport,
+    macroSnapshot: MacroGeopoliticalSnapshot?,
     selectedTab: DeepDiveHorizonTab,
     isSavedInMyStocks: Boolean,
     onToggleSaveStock: ((DualHorizonStockReport) -> Unit)?,
@@ -317,7 +323,11 @@ private fun StockDeepDiveContent(
                     }
                 } else {
                     item(key = "lt_section") {
-                        LongTermDeepDiveSection(stock = lt)
+                        LongTermDeepDiveSection(
+                            stock = lt,
+                            macro = macroSnapshot,
+                            backData = report.companyBackData
+                        )
                     }
                 }
             }
@@ -343,21 +353,31 @@ private fun StockDeepDiveContent(
 }
 
 @Composable
-private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
+private fun LongTermDeepDiveSection(
+    stock: LongTermStockAnalysis,
+    macro: MacroGeopoliticalSnapshot?,
+    backData: CompanyBackData?
+) {
     val financeColors = LocalFinanceColors.current
+    val playbook = remember(stock, macro, backData) {
+        com.example.domain.ProStrategyEngine.buildPlaybook(
+            stock = stock,
+            macro = macro,
+            backData = backData
+        )
+    }
+    val pred = remember(stock) { com.example.domain.StockPredictionEngine.buildPrediction(stock) }
     var capital by rememberSaveable(stock.yahooSymbol) { mutableDoubleStateOf(100_000.0) }
     val capitalPresets = listOf(25_000.0, 50_000.0, 100_000.0, 250_000.0, 500_000.0)
+    val calibrated1YTarget = playbook.sellLadder.getOrNull(1)?.targetPrice ?: stock.target1Year
+    val calibrated2YTarget = playbook.sellLadder.getOrNull(2)?.targetPrice ?: stock.target2Year
+    val calibratedStop = playbook.hardStopLossPrice
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Clear "Should You Invest?" Verdict & Multi-Horizon (3M / 6M / 1Y / 2Y) Predictions
-        StockPredictionVerdictCard(stock = stock)
-
-        // Institutional Pro Strategy Playbook: Stage Analysis, Exact 3-Tranche Buy & Sell Ladder, 5-Strategy Scorecard
-        ProStrategyPlaybookSection(stock = stock)
-
-        // Verdict + Conviction Score Card
+        // Card 1: Single Unified Decision + Stability Note + 2-Year Trend Chart
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.testTag("stock_prediction_verdict_card"),
+            shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, financeColors.cardBorder)
         ) {
@@ -372,37 +392,31 @@ private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "1-2 YEAR INVESTMENT VERDICT",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Conviction ${stock.convictionScore} / 100",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    LongTermVerdictBadge(verdict = stock.verdict)
+                    InvestDecisionBadge(decision = pred.decision)
+                    MarketStageBadge(stage = playbook.stage)
                 }
 
-                LinearProgressIndicator(
-                    progress = { (stock.convictionScore / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = when {
-                        stock.verdict.isBullish -> financeColors.gain
-                        stock.verdict.isBearish -> financeColors.loss
-                        else -> financeColors.amber
-                    },
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = pred.decision.actionTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Weekly-trend signal · Ignores 1-day price noise",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = playbook.bestActionHeadline,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
-                // 2-Year Multi-Overlay Chart
+                // Clean 2-Year Multi-Overlay Chart
                 LongTermPriceDmaChart(
                     closes = stock.chartCloses,
                     sma50 = stock.chartSma50,
@@ -410,11 +424,11 @@ private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
                     isBullish = stock.verdict.isBullish || stock.twoYearCagrPercent >= 0.0,
                     buyZoneLow = stock.buyZoneLow,
                     buyZoneHigh = stock.buyZoneHigh,
-                    targetPrice = stock.target1Year,
-                    stopLossPrice = stock.exitStopLoss,
+                    targetPrice = calibrated1YTarget,
+                    stopLossPrice = calibratedStop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp)
+                        .height(142.dp)
                 )
 
                 Row(
@@ -426,66 +440,8 @@ private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
                     ChartLegendDot("200 DMA", MaterialTheme.colorScheme.tertiary)
                     ChartLegendDot("Buy Zone", financeColors.gain.copy(alpha = 0.5f))
                 }
-            }
-        }
 
-        // 1-2Y Buy & Sell Price Plan
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, financeColors.cardBorder)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "1-2 Year Buy & Sell Action Plan",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PlanBox(
-                        title = "Ideal Buy Zone",
-                        value = "${stock.currencySymbol}${formatShortPrice(stock.buyZoneLow)} – ${formatShortPrice(stock.buyZoneHigh)}",
-                        sub = "Staggered accumulation",
-                        accent = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PlanBox(
-                        title = "Exit / Stop-Loss",
-                        value = formatCurrencyPrice(stock.exitStopLoss, stock.currencySymbol),
-                        sub = "-${String.format(Locale.US, "%.1f%%", stock.downsideRiskPercent)} risk",
-                        accent = financeColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PlanBox(
-                        title = "1-Year Target",
-                        value = formatCurrencyPrice(stock.target1Year, stock.currencySymbol),
-                        sub = "+${String.format(Locale.US, "%.1f%%", stock.expectedUpside1YPercent)} upside",
-                        accent = financeColors.gain,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PlanBox(
-                        title = "2-Year Target",
-                        value = formatCurrencyPrice(stock.target2Year, stock.currencySymbol),
-                        sub = "+${String.format(Locale.US, "%.1f%%", stock.expectedUpside2YPercent)} · R:R 1:${String.format(Locale.US, "%.1f", stock.riskReward2Y)}",
-                        accent = financeColors.gain,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                // 52-Week Range Bar
+                // 52-Week Low / High Position Bar
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -506,7 +462,7 @@ private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
                         progress = { stock.positionIn52WeekRange.toFloat().coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
+                            .height(5.dp)
                             .clip(RoundedCornerShape(3.dp)),
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -515,75 +471,24 @@ private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
             }
         }
 
-        // 6-Factor Long-Term Scorecard
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, financeColors.cardBorder)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "6-Factor 1-2Y Technical Scorecard",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                stock.indicatorChecks.forEachIndexed { idx, check ->
-                    if (idx > 0) HorizontalDivider(color = financeColors.cardBorder)
-                    val (badgeBg, badgeFg) = when (check.bias) {
-                        IndicatorBias.BULLISH -> financeColors.gainContainer to financeColors.onGainContainer
-                        IndicatorBias.BEARISH -> financeColors.lossContainer to financeColors.onLossContainer
-                        IndicatorBias.NEUTRAL -> financeColors.amberContainer to financeColors.onAmberContainer
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = check.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = check.statusNote,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = badgeBg
-                        ) {
-                            Text(
-                                text = check.valueLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeFg,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        // Card 2 & 3: Unified Buy/Sell/Stop-Loss Plan + 5-Pillar Calibration + Expandable Strategy Proof
+        ProStrategyPlaybookSection(
+            stock = stock,
+            macro = macro,
+            backData = backData
+        )
 
-        // Interactive 1-2Y Capital & Staggered Entry Simulator
+        // Card 4: Simple Capital & Risk Calculator
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, financeColors.cardBorder)
         ) {
             val shares = floor(capital / max(1.0, stock.lastPrice)).toInt().coerceAtLeast(1)
             val deployed = shares * stock.lastPrice
-            val profit1Y = shares * (stock.target1Year - stock.lastPrice)
-            val profit2Y = shares * (stock.target2Year - stock.lastPrice)
-            val maxLoss = shares * (stock.lastPrice - stock.exitStopLoss)
+            val profit1Y = shares * (calibrated1YTarget - stock.lastPrice)
+            val profit2Y = shares * (calibrated2YTarget - stock.lastPrice)
+            val maxLoss = shares * (stock.lastPrice - calibratedStop)
 
             Column(
                 modifier = Modifier
@@ -592,7 +497,7 @@ private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "1-2Y Investment & Tranche Simulator",
+                    text = "Quick Investment Simulator",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -620,77 +525,25 @@ private fun LongTermDeepDiveSection(stock: LongTermStockAnalysis) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PlanBox(
-                        title = "Est. Qty ($shares sh)",
+                        title = "Qty ($shares sh)",
                         value = formatCurrencyPrice(deployed, stock.currencySymbol),
-                        sub = "40% / 30% / 30% SIP",
+                        sub = "Invest in 3 steps",
                         accent = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
                     PlanBox(
-                        title = "2Y Projected Gain",
-                        value = "+${formatCurrencyPrice(profit2Y, stock.currencySymbol)}",
-                        sub = "1Y: +${formatCurrencyPrice(profit1Y, stock.currencySymbol)}",
+                        title = "Est. 1Y / 2Y Gain",
+                        value = "+${formatCurrencyPrice(profit1Y, stock.currencySymbol)}",
+                        sub = "2Y: +${formatCurrencyPrice(profit2Y, stock.currencySymbol)}",
                         accent = financeColors.gain,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 Text(
-                    text = "Disciplined Risk Check: Max loss at Exit SL (${formatCurrencyPrice(stock.exitStopLoss, stock.currencySymbol)}) is -${formatCurrencyPrice(maxLoss, stock.currencySymbol)}.",
+                    text = "Max risk if Stop-Loss (${formatCurrencyPrice(calibratedStop, stock.currencySymbol)}) hits: -${formatCurrencyPrice(maxLoss, stock.currencySymbol)}.",
                     style = MaterialTheme.typography.bodySmall,
                     color = financeColors.loss
                 )
-            }
-        }
-
-        // Thesis & Risk Warnings
-        if (stock.thesisPoints.isNotEmpty() || stock.riskWarnings.isNotEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, financeColors.cardBorder)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "Key Takeaways & Risk Notes",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    stock.thesisPoints.forEach { point ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = financeColors.gain,
-                                modifier = Modifier.padding(top = 2.dp).size(15.dp)
-                            )
-                            Text(
-                                text = point,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    stock.riskWarnings.forEach { warn ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = financeColors.amber,
-                                modifier = Modifier.padding(top = 2.dp).size(15.dp)
-                            )
-                            Text(
-                                text = warn,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
             }
         }
     }

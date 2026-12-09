@@ -1,19 +1,24 @@
 package com.example.domain
 
+import com.example.model.CrowdPsychologyState
 import com.example.model.DayForecast
 import com.example.model.ForecastConfidence
+import com.example.model.GeopoliticalRiskLevel
 import com.example.model.GuruVerdict
 import com.example.model.IpoBoard
 import com.example.model.IpoItem
+import com.example.model.MacroGeopoliticalSnapshot
 import com.example.model.MarketGuruInsight
+import com.example.model.MarketRegime
 import com.example.ui.util.Formatters
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.round
 
 /**
  * Quantitative Share Market Guru advisor and 3-day post-listing price trajectory model.
- * Combines live GMP %, subscription velocity, and Mainboard vs SME circuit/liquidity dynamics
- * to suggest concrete Sell vs Hold action prices and Day 1–3 expected price ranges.
+ * Combines live GMP %, subscription velocity, Mainboard vs SME circuit/liquidity dynamics,
+ * and live 5-pillar macro/crowd/geopolitical conditions to calibrate Sell vs Hold prices.
  */
 object MarketGuruAdvisor {
 
@@ -22,7 +27,8 @@ object MarketGuruAdvisor {
         board: IpoBoard,
         issuePrice: Double,
         liveGmp: Double,
-        subscriptionTotal: Double?
+        subscriptionTotal: Double?,
+        macro: MacroGeopoliticalSnapshot? = null
     ): MarketGuruInsight {
         val safeIssue = max(1.0, issuePrice)
         val estListing = max(1.0, safeIssue + liveGmp)
@@ -30,13 +36,27 @@ object MarketGuruAdvisor {
         val sub = subscriptionTotal ?: 0.0
         val isSme = board == IpoBoard.SME
 
-        val verdict = when {
+        val isHighStressMacro = macro != null && (
+            macro.geoRiskLevel == GeopoliticalRiskLevel.HIGH_SHOCK ||
+                macro.marketRegime == MarketRegime.BEAR_RISK_OFF ||
+                macro.crowdState == CrowdPsychologyState.EXTREME_FEAR ||
+                macro.indiaVix >= 22.0
+            )
+        val macroMult = (macro?.combinedMultiplier ?: 1.0).coerceIn(0.78, 1.10)
+
+        val baseVerdict = when {
             gmpPct >= 45.0 && (isSme || sub < 60.0) -> GuruVerdict.SELL_ON_LISTING
             gmpPct >= 45.0 -> GuruVerdict.BOOK_PARTIAL_HOLD_REST
             gmpPct >= 18.0 -> GuruVerdict.BOOK_PARTIAL_HOLD_REST
             gmpPct >= 7.0 && (sub >= 8.0 || sub == 0.0) -> GuruVerdict.HOLD_FOR_MOMENTUM
             gmpPct >= 7.0 -> GuruVerdict.BOOK_PARTIAL_HOLD_REST
             else -> GuruVerdict.STRICT_SL_EXIT
+        }
+        // Under geopolitical shock / extreme fear / bear market, book listing pops earlier to dodge flipper dumps
+        val verdict = when {
+            isHighStressMacro && gmpPct >= 30.0 -> GuruVerdict.SELL_ON_LISTING
+            isHighStressMacro && baseVerdict == GuruVerdict.HOLD_FOR_MOMENTUM -> GuruVerdict.BOOK_PARTIAL_HOLD_REST
+            else -> baseVerdict
         }
 
         val confidence = when {
@@ -55,21 +75,28 @@ object MarketGuruAdvisor {
             else -> 100
         }
 
-        val sellAtPrice = roundPrice(
-            when (verdict) {
-                GuruVerdict.SELL_ON_LISTING -> estListing * 1.02
-                GuruVerdict.BOOK_PARTIAL_HOLD_REST -> estListing * 1.04
-                GuruVerdict.HOLD_FOR_MOMENTUM -> max(estListing * 1.10, safeIssue * 1.18)
-                GuruVerdict.STRICT_SL_EXIT -> max(estListing * 1.02, safeIssue * 1.03)
-            }
-        )
+        val rawSellAt = when (verdict) {
+            GuruVerdict.SELL_ON_LISTING -> estListing * 1.02
+            GuruVerdict.BOOK_PARTIAL_HOLD_REST -> estListing * 1.04
+            GuruVerdict.HOLD_FOR_MOMENTUM -> max(estListing * 1.10, safeIssue * 1.18)
+            GuruVerdict.STRICT_SL_EXIT -> max(estListing * 1.02, safeIssue * 1.03)
+        }
+        // Apply dampened live macro/geo calibration to sell-at target
+        val sellCalib = 1.0 + (macroMult - 1.0) * 0.45
+        val sellAtPrice = roundPrice(max(1.0, rawSellAt * sellCalib))
 
+        val baseStopLoss = when (verdict) {
+            GuruVerdict.SELL_ON_LISTING -> max(safeIssue * 1.08, estListing * 0.93)
+            GuruVerdict.BOOK_PARTIAL_HOLD_REST -> max(safeIssue * 1.02, estListing * 0.93)
+            GuruVerdict.HOLD_FOR_MOMENTUM -> max(safeIssue * 0.96, estListing * 0.91)
+            GuruVerdict.STRICT_SL_EXIT -> minOf(safeIssue * 0.93, estListing * 0.94)
+        }
         val strictStopLoss = roundPrice(
-            when (verdict) {
-                GuruVerdict.SELL_ON_LISTING -> max(safeIssue * 1.08, estListing * 0.93)
-                GuruVerdict.BOOK_PARTIAL_HOLD_REST -> max(safeIssue * 1.02, estListing * 0.93)
-                GuruVerdict.HOLD_FOR_MOMENTUM -> max(safeIssue * 0.96, estListing * 0.91)
-                GuruVerdict.STRICT_SL_EXIT -> minOf(safeIssue * 0.93, estListing * 0.94)
+            if (isHighStressMacro) {
+                // Tighten SL upward to preserve listing capital during macro/geo shock
+                minOf(sellAtPrice * 0.97, max(baseStopLoss, estListing * 0.955))
+            } else {
+                baseStopLoss
             }
         )
 
@@ -81,7 +108,8 @@ object MarketGuruAdvisor {
             sub = sub,
             verdict = verdict,
             sellAtPrice = sellAtPrice,
-            strictStopLoss = strictStopLoss
+            strictStopLoss = strictStopLoss,
+            macroMult = macroMult
         )
 
         val day3Expected = forecasts.last().expectedPrice
@@ -105,7 +133,8 @@ object MarketGuruAdvisor {
             sub = sub,
             verdict = verdict,
             sellAtPrice = sellAtPrice,
-            strictStopLoss = strictStopLoss
+            strictStopLoss = strictStopLoss,
+            macro = macro
         )
 
         return MarketGuruInsight(
@@ -121,12 +150,16 @@ object MarketGuruAdvisor {
         )
     }
 
-    fun analyze(ipo: IpoItem): MarketGuruInsight = analyze(
+    fun analyze(
+        ipo: IpoItem,
+        macro: MacroGeopoliticalSnapshot? = null
+    ): MarketGuruInsight = analyze(
         ipoName = ipo.name,
         board = ipo.board,
         issuePrice = if (ipo.priceMax > 0.0) ipo.priceMax else 100.0,
         liveGmp = ipo.gmp,
-        subscriptionTotal = ipo.subscriptionTotal
+        subscriptionTotal = ipo.subscriptionTotal,
+        macro = macro
     )
 
     private fun buildThreeDayForecast(
@@ -137,11 +170,13 @@ object MarketGuruAdvisor {
         sub: Double,
         verdict: GuruVerdict,
         sellAtPrice: Double,
-        strictStopLoss: Double
+        strictStopLoss: Double,
+        macroMult: Double = 1.0
     ): List<DayForecast> {
         val isSme = board == IpoBoard.SME
+        val dayStepAdj = 1.0 + (macroMult - 1.0) * 0.35
 
-        // Day 1 (Listing Day): Open near Est. Listing; intraday move driven by subscription vs flipper supply
+        // Day 1 (Listing Day): Open near Est. Listing; intraday move driven by subscription vs flipper supply + live macro
         val d1CloseMult = when {
             isSme && gmpPct >= 25.0 -> 1.048 // SME often locks at +5% upper circuit above listing open
             isSme && gmpPct < 5.0 -> 0.96
@@ -150,7 +185,7 @@ object MarketGuruAdvisor {
             gmpPct >= 10.0 -> 1.02
             gmpPct >= 0.0 -> 0.99
             else -> 0.95
-        }
+        } * dayStepAdj
         val d1Close = roundPrice(max(1.0, estListing * d1CloseMult))
         val d1Spread = if (isSme) 0.05 else if (gmpPct >= 40.0) 0.09 else 0.06
         val d1Low = roundPrice(max(1.0, minOf(estListing, d1Close) * (1.0 - d1Spread * 0.65)))
@@ -164,7 +199,7 @@ object MarketGuruAdvisor {
             sub >= 30.0 && gmpPct >= 12.0 -> 1.04
             gmpPct >= 8.0 -> 1.015
             else -> 0.97
-        }
+        } * dayStepAdj
         val d2Expected = roundPrice(max(1.0, d1Close * d2Mult))
         val d2Band = if (isSme) 0.05 else 0.065
         val d2Low = roundPrice(max(1.0, d2Expected * (1.0 - d2Band)))
@@ -178,7 +213,7 @@ object MarketGuruAdvisor {
             verdict == GuruVerdict.BOOK_PARTIAL_HOLD_REST && sub >= 20.0 -> 1.045
             verdict == GuruVerdict.SELL_ON_LISTING -> 0.985
             else -> 0.98
-        }
+        } * dayStepAdj
         val d3Expected = roundPrice(max(1.0, d2Expected * d3Mult))
         val d3Band = if (isSme) 0.05 else 0.075
         val d3Low = roundPrice(max(1.0, d3Expected * (1.0 - d3Band)))
@@ -257,7 +292,8 @@ object MarketGuruAdvisor {
         sub: Double,
         verdict: GuruVerdict,
         sellAtPrice: Double,
-        strictStopLoss: Double
+        strictStopLoss: Double,
+        macro: MacroGeopoliticalSnapshot? = null
     ): List<String> {
         val list = mutableListOf<String>()
         list.add(
@@ -272,6 +308,22 @@ object MarketGuruAdvisor {
                     "Flat/negative GMP (${Formatters.formatPercent(gmpPct)}) indicates weak grey market appetite—strictly respect your ${Formatters.formatInr(strictStopLoss)} stop-loss."
             }
         )
+
+        if (macro != null) {
+            val adjPct = (macro.combinedMultiplier - 1.0) * 100.0
+            list.add(
+                String.format(
+                    Locale.US,
+                    "Live Macro & Geo Calibration (%+.1f%%): Nifty %s · India VIX %.1f (%s) · Brent Crude $%.0f (%s geo risk).",
+                    adjPct,
+                    macro.marketRegime.shortLabel,
+                    macro.indiaVix,
+                    macro.crowdState.shortLabel,
+                    macro.brentCrudePrice,
+                    macro.geoRiskLevel.shortLabel
+                )
+            )
+        }
 
         if (sub > 0.0) {
             list.add(
